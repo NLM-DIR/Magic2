@@ -1,6 +1,6 @@
 #!/bin/bash
 
-MAGIC2=../../bin.LINUX_4_OPT/magic2
+MAGIC2=./bin.LINUX_4_OPT/magic2
 
 wget https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/002/945/GCF_000002945.2_ASM294v3/GCF_000002945.2_ASM294v3_genomic.fna.gz
 gzip -d GCF_000002945.2_ASM294v3_genomic.fna.gz
