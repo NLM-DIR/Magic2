@@ -27,4 +27,6 @@ jobs:
       run: make -C wsra
     - name: make magic2
       run: make -C wsa
+    - name: test
+      run: ./wsa/test/test.sh
     
