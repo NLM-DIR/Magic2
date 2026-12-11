@@ -225,6 +225,7 @@
                                  Nanopore  UNIQUE Text
                                  Capillary   UNIQUE Text
                                  Complete_genomics  UNIQUE Text
+                                 Element  UNIQUE Text				 
                   Flowcell_lane_index UNIQUE ?Text                   //   goes to Library
                   Spots  UNIQUE Int UNIQUE Text UNIQUE Text UNIQUE Text UNIQUE Int UNIQUE Text  UNIQUE Text UNIQUE Text UNIQUE Int   // <#spots> bases_in_SRA <Mb> Average_length  <n> Insert_size <n> +- <delta> spots_with_mate <n>
                   Single_end

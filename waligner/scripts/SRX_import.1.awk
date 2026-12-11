@@ -214,6 +214,8 @@ function parseDate(d) {
 	z = "PacBio" ;
     else if ($19 == "OXFORD_NANOPORE")
 	z = "Nanopore" ;
+    else if ($19 == "ELEMENT")
+	z = "Element" ;
     else
 	z = "ERROR \"unkown platform " $19 "\"" ;
     z1 = $20 ;

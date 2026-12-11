@@ -62,7 +62,7 @@ static void showCws (const PP *pp, BB *bb, BigArray cws)
 	}
       bufR[16] = 0 ;
  
-      if (1 || (cw->nam  == 44878))
+      if (0 || (cw->nam  == 44878))
 	{
 	  int da1 = 999, da = 0 ;
 	  if (!bb && (ii % 256) < 2)
@@ -74,7 +74,7 @@ static void showCws (const PP *pp, BB *bb, BigArray cws)
 	    }
 	  printf (".. r=%u\t%u\t%u\t%s\t%s\t%s\tii=%ld\tda1=%d\tda=%d\n"
 		  , cw->nam,cw->pos, cw->seed
-		  , bb ? dictName(bb->dict, cw->nam >> 2) : dictName(pp->bbG.dict, cw->nam >> 1)
+		  , bb ? dictName(bb->dict, cw->nam >> 2) : dictName(pp->bbG.dict, cw->nam >> 2)
 		  , buf, bufR, ii
 		  , da1, da
 		  ) ;
@@ -304,8 +304,8 @@ int saCodeIntronSeeds (PP *pp, BB *bbG)
 		word >>= nHidden2 ;  /* remove excessive bits, by construction of NN, they are stored in k */
 		word &= mask32 ;     /* masked down to 32 bits integer */
 		cw = bigArrayp (bbG->cwsN[k], bigArrayMax(bbG->cwsN[k]), CW) ;
-		cw->nam = (chrom << 1) | (minus ? 0x1 : 0) ;
-		cw->seed = word ;
+		cw->nam = (chrom << 2) | (minus ? 0x1 : 0) ;  /* set bit 0x2 = 0: not a small gene */
+		cw->seed = word ;                             /* set last bit == strand */                    
 		cw->pos = a1 ; /* in introns, a1 cannot be zero */
 		cw->intron =                  /* bit 30 alone, isExon */
 		  (0x1u << 31)                 /* bit 31: isIntron */
@@ -333,7 +333,6 @@ int saCodeIntronSeeds (PP *pp, BB *bbG)
   return nn ;
 } /* saCodeIntronSeeds */
 
-
 /**************************************************************/
 /* if we create N index, suppose N=16, we can mask log_4(NN), i.e. 2, letters
  * effectively indexing 18-mers in 32 bits words
@@ -341,37 +340,25 @@ int saCodeIntronSeeds (PP *pp, BB *bbG)
  * and consumes less memory for the sorting
  */
 
-static void saCodeSequenceSeedsStep1 (const PP *pp, BB *bb)
+void saCodeSmallGenesSeeds (const PP *pp, BB *bb)
 {
-  int NN = pp->nIndex ;
-  BigArray cwsN[NN] ;
+  BigArray cwsSG ;
   CW *restrict cw  ;  
   const unsigned char *restrict cp ;
   Array dnas = bb->dnas ;
-  int k, ia, iaMax = arrayMax (dnas), nSeeds = 0 ;
-  long int dMax = bigArrayMax (bb->globalDna) / NN ;
-  const int wLen = pp->seedLength ;
+  int ia, iaMax = arrayMax (dnas), nSeeds = 0 ;
+  long int dMax = 0x1 << 24 ; /* 16 Mb */
+  const int seedLength = 9 ;
+  const int wLen = seedLength ;
   const int nHidden = wLen > 16 ? wLen - 16 : 0 ;
   const int nHidden2 = nHidden << 1 ;
   const int shiftB = 64 - 2 * wLen ;
-  const unsigned long long maskN = (unsigned long long)NN - 1 ;
   const unsigned long long mask32 = 0xffffffff ;
   const unsigned long long maskSeedLn = (1ULL << 2*wLen) - 1 ;
-  long int nReads1 = 0 ;
-  int minEntropy = pp->minEntropy ;
-  int minLength = pp->minLength ? pp->minLength : pp->seedLength ;
-  int minAli = pp->minAli ;
 
-  memset (cwsN, 0, sizeof (cwsN)) ;
-  if (dMax >> 31)
-    messcrash ("saCodeSequenceSeedsStep1 ln=%ld > 2G", dMax) ;
+  cwsSG = bigArrayHandleCreate (dMax, CW, bb->h) ;
 
-  dMax *= 1.2 ;  /* avoid reallocation of marginal size fluctuations */
-  for (k = 0 ; k < NN ; k++)
-    cwsN[k] = bigArrayHandleCreate (dMax, CW, bb->h) ;
-
-  bb->step = 1 ;
-  for (ia = 1 ; ia < iaMax ; ia++)
+  for (ia = bb->isGenome ? bb->lastBigSeq : 0 ; ia < iaMax ; ia++)
     {
       Array dna = arr (dnas, ia, Array) ;
       if (! dna)
@@ -379,23 +366,6 @@ static void saCodeSequenceSeedsStep1 (const PP *pp, BB *bb)
       int ii, jj, p = 0 ;
       int iMax = arrayMax (dna) ;
       unsigned long long w = 0, wr = 0 ;
-
-      if (iMax < minLength)
-        {
-          bb->runStat.p.tooShort++ ;
-          bb->runStat.p.tooShortBases += iMax ;
-          continue ;
-        }
-      if (minEntropy > 0)
-	{
-	  int entropy = oligoEntropy (arrp (dna, 0, unsigned char), iMax, minEntropy) ;
-	  if (entropy < minEntropy && entropy < iMax/2)
-	    {
-	      bb->runStat.p.lowEntropy++ ;
-	      bb->runStat.p.lowEntropyBases += iMax ;
-	      continue ;
-	    }
-	}
 
       cp = arrp (dna, 0, unsigned char) ;
 
@@ -426,36 +396,25 @@ static void saCodeSequenceSeedsStep1 (const PP *pp, BB *bb)
              )
             continue ;
 
-          k = z & maskN ;
           z >>= nHidden2 ;
           z &= mask32 ;
 
-          cw = bigArrayp (cwsN[k], bigArrayMax(cwsN[k]), CW) ;
-          cw->nam    = (ia << 1) | (minus ? 0x1 : 0) ;
-          cw->seed   = z ;
+          cw = bigArrayp (cwsSG, bigArrayMax(cwsSG), CW) ;
+          cw->nam    = (ia << 2) | (minus ? 0x3 : 0x2) ;   /* set last bit == strand */
+	  cw->seed   = z ;                                 /* set bit 0x2 == small gene */
           cw->pos    = jj + 1 ;   /* bio coordinates of first base of seed */
           cw->intron = 0 ;
           nSeeds++ ;
         }
     }
 
-  bb->cwsN = halloc (NN * sizeof(BigArray), bb->h) ;
-
-  long int avDna = bb->runStat.p.nBase1 /(nReads1 + 0.0001) ;
-  if (minAli <= 0)
-    {
-      minAli = avDna / 2 ;
-      if (minAli > 30) minAli = 30 ;
-    }
-  bb->runStat.p.minAli = minAli ;
-
   if (pp->debug)
-    fprintf (stderr, "Agent %d lane %d allocated %d seeds\n", bb->readerAgent, bb->lane, nSeeds) ;
-  for (k = 0 ; k < NN ; k++)
-    bb->cwsN[k] = cwsN[k] ;
+    fprintf (stderr, "Agent %d lane %d allocated %d smallGenesSeeds\n", bb->readerAgent, bb->lane, nSeeds) ;
+
+  bb->cwsSmallGenes = cwsSG ;
 
   return ;
-}  /* saCodeSequenceSeedsStep1 */
+}  /* saCodeSmallGenesSeeds */
 
 /**************************************************************/
 
@@ -578,17 +537,16 @@ static BOOL saReadClipRight (BB *bb, int read, Array dna, unsigned char adaptor[
 } /* saReadClip */
 
 /**************************************************************/
-
-void saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
+/* returns hasSmallReads */
+BOOL saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
 {
-  if (step == -1)  /* the new code is slower in Elapsed  and User time (/usr/bin/time -f 'E %E U %U' */
-    return  saCodeSequenceSeedsStep1 (pp, bb) ;
+  int nReads = 0, nSmallReads = 0 ;
   int NN = pp->nIndex ;
   BigArray cwsN[NN] ;
   CW *restrict cw  ;  
   const unsigned char *restrict cp ;
   Array dnas = bb->dnas ;
-  int k, ia, iaMax = arrayMax (dnas), nSeeds = 0 ;
+  int k, ia, iaMax = arrayMax (dnas), nSeeds = 0, badSeeds = 0 ;
   long int dMax = (bb->globalDna ? bigArrayMax (bb->globalDna) : bb->length) / (NN * step) ;
   const int wLen = pp->seedLength ;
   const int nHidden = wLen > 16 ? wLen - 16 : 0 ;
@@ -598,14 +556,18 @@ void saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
   const unsigned long long mask32 = 0xffffffffULL ; /* 4 bytes integer */
   const unsigned long long maskSeedLn = (1ULL << 2*wLen) - 1 ;
   int iMaxMax = 0 ;
+  long int nClippedReads1 = 0 ;
   long int nReads1 = 0 ;
   long int nReads2 = 0 ;
-  int minEntropy = pp->minEntropy ;
+  int minEntropy = pp->minEntropy >= 0  ? pp->minEntropy : 5 ;
   int minLength = pp->minLength ;
   ADAPTORS adaptors = {{0}} ;
   BOOL newMultiplicity = FALSE ;
+  RC rc = bb->rc ;
+  BOOL fastc = rc.format == FASTC ;
   
-  if (pp->fastc)
+  bb->runStat.p.clippedLengthDistribution = arrayHandleCreate (bb->runStat.p.maxReadLength, long int, bb->h) ;
+  if (fastc)
     bb->multiplicity = arrayHandleCreate (iaMax, int, bb->h) ;
   memset (cwsN, 0, sizeof (cwsN)) ;
   if (step < 1)
@@ -659,64 +621,76 @@ void saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
       int iMax = arrayMax (dna) ;
       bb->runStat.p.nBase1 += (ia & 0x1) ? 0 : iMax * mult ;
       bb->runStat.p.nBase2 += (ia & 0x1) ? iMax * mult : 0 ;
-      if (ia & 0x1)
-	{
-	  unsigned char *cp = arrp (dna, 0, unsigned char) ;
-	  for (int i = 0 ; i < iMax && i < LETTERMAX ; i++, cp++)
-	    bb->runStat.p.letterProfile2[5*i + natgc[(int)*cp]]+= mult ;
-	}
-      else
-	{
-	  unsigned char *cp = arrp (dna, 0, unsigned char) ;
-	  for (int i = 0 ; i < iMax && i < LETTERMAX ; i++, cp++)
-	    bb->runStat.p.letterProfile1[5*i + natgc[(int)*cp]]+= mult ;
-	}
-
-      if (iMax >= minLength)
+      if (! bb->isGenome)
 	{
 	  if (ia & 0x1)
 	    {
-	      if (adaptors.a2R[0])
-		bb->runStat.p.nClippedAdaptor2R += saReadClip (bb, ia, dna, adaptors.a2R, TRUE, mult) ? mult : 0 ;
-	      if (adaptors.a2L[0])
-		bb->runStat.p.nClippedAdaptor2L += saReadClip (bb, ia, dna, adaptors.a2L, FALSE, mult) ? mult : 0 ;
+	      unsigned char *cp = arrp (dna, 0, unsigned char) ;
+	      for (int i = 0 ; i < iMax && i < LETTERMAX ; i++, cp++)
+		bb->runStat.p.letterProfile2[5*i + natgc[(int)*cp]]+= mult ;
 	    }
 	  else
 	    {
-	      if (adaptors.a1R[0])
-		bb->runStat.p.nClippedAdaptor1R += saReadClip (bb, ia, dna, adaptors.a1R, TRUE, mult) ? mult : 0 ;
-	      if (adaptors.a1L[0])
-		bb->runStat.p.nClippedAdaptor1L += saReadClip (bb, ia, dna, adaptors.a1L, FALSE, mult) ? mult : 0 ;
+	      unsigned char *cp = arrp (dna, 0, unsigned char) ;
+	      for (int i = 0 ; i < iMax && i < LETTERMAX ; i++, cp++)
+		bb->runStat.p.letterProfile1[5*i + natgc[(int)*cp]]+= mult ;
+	    }
+	  
+	  if (iMax >= minLength)
+	    {
+	      if (ia & 0x1)
+		{
+		  if (adaptors.a2R[0])
+		    bb->runStat.p.nClippedAdaptor2R += saReadClip (bb, ia, dna, adaptors.a2R, TRUE, mult) ? mult : 0 ;
+		  if (adaptors.a2L[0])
+		    bb->runStat.p.nClippedAdaptor2L += saReadClip (bb, ia, dna, adaptors.a2L, FALSE, mult) ? mult : 0 ;
+		}
+	      else
+		{
+		  if (adaptors.a1R[0])
+		    bb->runStat.p.nClippedAdaptor1R += saReadClip (bb, ia, dna, adaptors.a1R, TRUE, mult) ? mult : 0 ;
+		  if (adaptors.a1L[0])
+		    bb->runStat.p.nClippedAdaptor1L += saReadClip (bb, ia, dna, adaptors.a1L, FALSE, mult) ? mult : 0 ;
+		}
 	    }
 	}
 
       iMax = arrayMax (dna) ;
+      if (! iMax) continue ;
       iMaxMax = iMaxMax > iMax ? iMaxMax : iMax ;
       nReads1 += (ia & 0x1) ? 0 : mult ;
       nReads2 += (ia & 0x1) ? mult : 0 ;
-      if (1)
+      if (! bb->isGenome)
 	{
 	  unsigned char *cp = arrp (dna, 0, unsigned char) ;
 	  for (int i = 0 ; i < iMax ; i++, cp++)
-	    bb->runStat.p.NATGC[natgc[(int)*cp]]++ ;
-	}
-      
-      if (iMax < minLength) 
-	{
-	  bb->runStat.p.tooShort += mult ;
-	  bb->runStat.p.tooShortBases += iMax * mult ;
-	  arrayMax (dna) = 0 ;
-	  continue ;
-	}
-      if (minEntropy > 0)
-	{
-	  int entropy = oligoEntropy (arrp (dna, 0, unsigned char), iMax, minEntropy) ;
-	  if (entropy < minEntropy && entropy < iMax/2)
+	    bb->runStat.p.NATGC[natgc[(int)*cp]]+=mult ;
+	  
+	  
+	  if (bb->lane > 1)
+	    array (bb->runStat.p.clippedLengthDistribution, iMax, long int) += mult ;
+	  
+	  if (iMax < 28)
+	    nSmallReads += mult ;
+	  nReads += mult ;
+	  
+	  if (iMax < minLength) 
 	    {
-	      bb->runStat.p.lowEntropy += mult ;
-	      bb->runStat.p.lowEntropyBases += iMax * mult ;
+	      bb->runStat.p.tooShort += mult ;
+	      bb->runStat.p.tooShortBases += iMax * mult ;
 	      arrayMax (dna) = 0 ;
 	      continue ;
+	    }
+	  if (minEntropy > 0)
+	    {
+	      int entropy = oligoEntropy (arrp (dna, 0, unsigned char), iMax, minEntropy) ;
+	      if (entropy < minEntropy && entropy < iMax/2)
+		{
+		  bb->runStat.p.lowEntropy += mult ;
+		  bb->runStat.p.lowEntropyBases += iMax * mult ;
+		  arrayMax (dna) = 0 ;
+		  continue ;
+		}
 	    }
 	}
 
@@ -728,8 +702,8 @@ void saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
       fprintf (stderr, "lane=%d clipped=%ld adap=%d\n", bb->lane, up.p.nClippedAdaptor1R, adaptors.a1R[0]) ;
     }
 
-  if (1 && ! bb->multiplicity && nReads2 == 0 && iMaxMax < 130 && ! pp->keepReadNames)
-    {
+  if (! pp->createIndex && !bb->isGenome && ! bb->multiplicity && nReads2 == 0 && iMaxMax < 130 && ! pp->keepReadNames)
+    {  // ATTENTION we loose the naming of the reads 
       DICT *newDict = dictHandleCreate (nReads1, bb->h) ;
       /* remove dnas of read2 and empty dnas */
       int ii, jj ;
@@ -743,7 +717,7 @@ void saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
 	    array (dnas, jj++, Array) = d ;
 	}
       iaMax = arrayMax (dnas) = jj ;
-      arraySort (dnas, dnaOrder) ;
+      if (1) { arraySort (dnas, dnaOrder) ; bb->lostReadNaming = TRUE ; } 
       for (ii = jj = 0 ; ii < iaMax ; ii++)
 	{
 	  Array di = array (dnas, ii, Array) ;
@@ -771,7 +745,9 @@ void saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
 	  array (dnas, 2*ii + 0, Array) = d ;
 	  array (dnas, 2*ii + 1, Array) = 0 ;
 	}
-      iaMax = arrayMax (dnas) = 2 * iaMax ;
+      //      array (dnas, 0, Array) = 0 ;
+      // array (dnas, 1, Array) = 0 ;
+      iaMax = arrayMax (dnas) = 2 * (iaMax + 0) ;
     }
 
   bb->runStat.p.nReads = nReads1 + nReads2 ;
@@ -805,40 +781,26 @@ void saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
       unsigned long long  w, wr ;
       if (1) step = iMax < 60 ? 1 : bb->step ;
 
+      nClippedReads1 += (ia & 0x1) ? 0 : iMax * mult ;
       bb->runStat.p.nClippedBase1 += (ia & 0x1) ? 0 : iMax * mult ;
       bb->runStat.p.nClippedBase2 += (ia & 0x1) ? iMax * mult : 0 ;
-      if (ia & 0x1)
+
+      if (! bb->isGenome)
 	{
-	  unsigned char *cp = arrp (dna, 0, unsigned char) ;
-	  for (int i = 0 ; i < iMax && i < LETTERMAX ; i++, cp++)
-	    bb->runStat.p.clippedLetterProfile2[5*i + natgc[(int)*cp]]+= mult ;
-	}
-      else
-	{
-	  unsigned char *cp = arrp (dna, 0, unsigned char) ;
-	  for (int i = 0 ; i < iMax && i < LETTERMAX ; i++, cp++)
-	    bb->runStat.p.clippedLetterProfile1[5*i + natgc[(int)*cp]]+= mult ;
-	}
-      
-      if (0)
-	{
-	  if (iMax < minLength) 
+	  if (ia & 0x1)
 	    {
-	      bb->runStat.p.tooShort += mult ;
-	      bb->runStat.p.tooShortBases += iMax * mult ;
-	      continue ;
+	      unsigned char *cp = arrp (dna, 0, unsigned char) ;
+	      for (int i = 0 ; i < iMax && i < LETTERMAX ; i++, cp++)
+		bb->runStat.p.clippedLetterProfile2[5*i + natgc[(int)*cp]]+= mult ;
 	    }
-	  if (minEntropy > 0)
+	  else
 	    {
-	      int entropy = oligoEntropy (arrp (dna, 0, unsigned char), iMax, minEntropy) ;
-	      if (entropy < minEntropy && entropy < iMax/2)
-		{
-		  bb->runStat.p.lowEntropy += mult ;
-		  bb->runStat.p.lowEntropyBases += iMax * mult ;
-		  continue ;
-		}
+	      unsigned char *cp = arrp (dna, 0, unsigned char) ;
+	      for (int i = 0 ; i < iMax && i < LETTERMAX ; i++, cp++)
+		bb->runStat.p.clippedLetterProfile1[5*i + natgc[(int)*cp]]+= mult ;
 	    }
 	}
+
       w = wr = 0 ;
       /* each q vector is used round-robin style, so no copying is needed */
       BOOL qminus[step] ;
@@ -883,7 +845,7 @@ void saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
 	      (((  w >> 2) << 2) == (w << 2) ) || /* avoid homopolymers */
 	      (((  w >> 4) << 4) == (w << 4) )    /* avoid homodimers */
 	      )
-	    qz[robin] = 0 ;
+	    { qz[robin] = 0 ; badSeeds++ ; }
 
 	   
 	  if (cStep == step) cStep = 0 ;
@@ -914,33 +876,23 @@ void saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
 
 	      cw = bigArrayp (cwsN[k], bigArrayMax(cwsN[k]), CW) ;
 	      /* store the sign in the name, semantically implying that we treat the 2 strands as independent chromosomes */
-	      cw->nam = (ia << 1) | (minus ? 0x1 : 0) ;
+	      cw->nam = (ia << 2) | (minus ? 0x1 : 0) ;
 	      cw->seed = word ;
 	      cw->pos = jj - dx + 1 ;  /* bio coordinates of the first base of the seed */
 	      cw->intron = 0 ;
 	      nSeeds++ ;
 	      cStep = dx ;
 	      if (0)
-		fprintf (stderr, "codeWordsDo p=%d k=%d pos=%u seed=%u wLen=%d\n", p, k, cw->pos,cw->seed, wLen) ;
+		fprintf (stderr, "codeWordsDo read=%d p=%d k=%d pos=%u seed=%u wLen=%d\n", ia, p, k, cw->pos,cw->seed, wLen) ;
 	    }
 	}
     }
   bb->cwsN = halloc (NN * sizeof(BigArray), bb->h) ;
 
 
-#ifdef JUNK
-  long int avDna = bb->runStat.p.nBase1 /(nReads1 + 0.0001) ;
-  if (minAli <= 0)
-    {
-      minAli = avDna / 2 ;
-      if (minAli > 30) minAli = 30 ;
-    }
-  bb->runStat.p.minAli = minAli ;
-#endif
-  // fprintf (stderr, "minEntropy=%d minAli=%d avDna=%ld\n", minEntropy, minAli, avDna) ;
-
-  if (pp->debug)
-    fprintf (stderr, "Agent %d lane %d allocated %d seeds\n", bb->readerAgent, bb->lane, nSeeds) ;
+  if (1 || pp->debug)
+    fprintf (stderr, "Agent %d lane %d allocated %d seeds rejected %d base seeds\n",
+	     bb->readerAgent, bb->lane, nSeeds, badSeeds) ;
   for (k = 0 ; k < NN ; k++)
     bb->cwsN[k] = cwsN[k] ;
   if (0)
@@ -950,6 +902,6 @@ void saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
       messAllocMaxStatus (&mx) ;
       fprintf (stderr, "=== CodeWordDo finally allocated %d Mb, max %d Mb\n", mem, mx) ;
     }
-  return ;
+  return 5 * nSmallReads > nReads ? TRUE : FALSE ;
 }  /* saCodeSequenceSeeds */
 

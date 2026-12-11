@@ -699,6 +699,7 @@ void saIntronsOptimize (BB *bb, ALIGN *vp, ALIGN *wp, Array dna, Array dnaG)
     { 
       wp->x1 += dy ;
       wp->a1 += dy ;
+      nEy = wp->errors ? arrayMax (wp->errors) : 0 ;
       if (nEy)  /* we need to correct wp->a1 for the clipped errors */
 	{
 	  int dda = 0 ;

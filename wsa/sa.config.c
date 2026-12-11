@@ -638,6 +638,16 @@ int saConfigCheckTargetIndex (PP *pp)
   if (NN != 1 && NN != 2 && NN != 4 && NN != 8 && NN != 16 && NN != 32 && NN != 64)
     messcrash ("The number of indexes NN=%d must be  a power of 2, say 1 2 4 8 ...", NN) ;
 
+  if (1)
+    {
+      char *fNam = hprintf (h, "/cwsSmallGenes") ;
+      cp = filName (pp->indexName, fNam, "rb") ;
+      if (cp)
+	{
+	  pp->tFileBinaryCwsSmallGenesName = strnew (cp, pp->h) ;
+	}
+    }
+
   cp = filName (pp->indexName, "/dna.sortali", "rb") ;
   if (cp)
     pp->tFileBinaryDnaName = strnew (cp, pp->h) ;
@@ -648,6 +658,9 @@ int saConfigCheckTargetIndex (PP *pp)
     pp->tFileBinaryDnaRName = strnew (cp, pp->h) ;
   else
     ok = FALSE ;
+
+
+
   cp = filName (pp->indexName, "/ids.sortali", "rb") ;
   if (cp)
     pp->tFileBinaryIdsName = strnew (cp, pp->h) ;

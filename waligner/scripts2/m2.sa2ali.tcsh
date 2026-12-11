@@ -20,7 +20,10 @@ set ff=$dd/$run.overhang.3prime.tsf
 #Exit_adaptor_clipping
 
 set ff=$dd/$run.runStats.tsf
-cat $ff | gawk -F '\t' '/Length_distribution_1_5_50_95_99_mode_av/{printf("Length_distribution_1_5_50_95_99_mode_av %s %s %s %s %s %s %s\n", $4,$5,$6,$7,$8,$9,$10);}' >> $toto
+cat $ff | gawk -F '\t' '/Clipped_3prime_Adaptor_read1/{printf("Adaptor1 %s %d\n", $5,$4);}' >> $toto
+cat $ff | gawk -F '\t' '/Clipped_3prime_Adaptor_read2/{printf("Adaptor2 %s %d\n", $5,$4);}' >> $toto
+cat $ff | gawk -F '\t' '/Clipped_length_distribution_1_5_50_95_99_mode_av/{printf("Length_distribution_1_5_50_95_99_mode_av %s %s %s %s %s %s %s\n", $4,$5,$6,$7,$8,$9,$10);}' >> $toto
+cat $ff | gawk -F '\t' '/Aligned_length_distribution_1_5_50_95_99_mode_av/{printf("Aligned_length_distribution_1_5_50_95_99_mode_av %s %s %s %s %s %s %s\n", $4,$5,$6,$7,$8,$9,$10);}' >> $toto
 cat $ff | gawk -F '\t'  '/Reads_aligned_in_class/{s=$10;gsub(/%/,"",s);p=$6;m=$8;cl=substr($2,24);if(p+m >100) printf("Stranding %s %s %s plus %s minus\n", cl,s,p,m);}' >> $toto
 cat $ff | gawk -F '\t'  '/Intron_supports/{s=$10;gsub(/%/,"",s);p=$6;m=$8;cl="I";if(p+m >100) printf("Stranding %s %s %s plus %s minus\n", cl,s,p,m);}' >> $toto
 cat $ff | gawk -F '\t'  '/Reads_aligned_in_class/{cl=substr($2,24);nr[cl]=$6+$8} /Bases_aligned_in_class/{cl=substr($2,24);nb[cl]=$6+$8;printf("nh_Ali %s %s seq %s tag %.3g kb %.2f bp\n",cl,nr[cl],nr[cl],nb[cl]/1000,nb[cl]/nr[cl]);}' >> $toto

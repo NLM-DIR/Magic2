@@ -514,7 +514,7 @@ cat <<EOF > _x.awk
 
   verbose = index(z, "Verbose") ;
   ph = " " ;
-  if (a2 > 0)  ph = ph " wait sortali wait sortali2 wait g4sp wait c7 wait wsrx wait wgr wait wg5 wait wait c7" ;
+  if (a2 > 0)  ph = ph " wait sortali wait sortali2 wait g4sp wait c7 wait wsrx wait wgr wait wg5 wait c7" ;
 
   printf ("#!bin/tcsh -f\n") ;
   printf ("# command line was %s\n", z) ;
@@ -694,9 +694,9 @@ bin/tacembly MetaDB << EOF > MetaDB/makelists.log
   list -a -f MetaDB/$MAGIC/RunHasSubLib.list
   query find project IS $MAGIC ; > Run ; > Sublibraries
   edit project $MAGIC
-  query find project IS $MAGIC ; > Run  ; ! Sublibraries && ! union_of && Is_Run
+  query find project IS $MAGIC ; > Run  ; ! Sublibraries && ! union_of 
   list -a -f MetaDB/$MAGIC/RunToAlign.list
-  query find project IS $MAGIC ; > Run  ; Is_run && Sublibrary_of
+  query find project IS $MAGIC ; > Run  ;  Sublibrary_of
   list -a -f MetaDB/$MAGIC/RunSublibrary_of.list
   query find project IS $MAGIC ; > Run  ; NOT Private 
   list -a -f MetaDB/$MAGIC/RunPublic.list
@@ -797,7 +797,7 @@ bin/tacembly MetaDB << EOF > MetaDB/makelists.log
   comment magic_list 14
   query find run Is_run AND  NOT single_end AND NOT paired_end AND project == $MAGIC && COUNT file < 2
   edit Single_end
-  query find project IS $MAGIC ; > Run  ; Is_run && SRR
+  query find project IS $MAGIC ; > Run  ; (Is_run || sublibrary_of) &&  SRR
   bql -o MetaDB/$MAGIC/Run2Srr.txt select r,srr from r in @, srr in r->SRR
   query find project IS $MAGIC ; > Run  ; 
   bql   -a -o MetaDB/$MAGIC/gtitle.pretxt  select r,m,sa,sy,ti,tt,sy2,rid,m2,stt_again,stt,stt2,ott from r in @, tt in r->title, stt in r->sorting_title,stt2 in r->sorting_title_2, ott in r->other_title, sa in r->sample, ti in sa->tissue, m in r->machine, sy in sa->systm, sy2 in sy[1], rid in r->runid,m2 in m[1],stt_again in r->sorting_title
@@ -1013,10 +1013,10 @@ if ($phase == createMitoTestSet) goto phasecreateMitoTestSet
 if ($phase == createRNATestSet) goto phasecreateRNATestSet
 if ($phase == createGenomicTestSet) goto phasecreateGenomicTestSet
 
-set n=`cat MetaDB/$MAGIC/RunList MetaDB/$MAGIC/GroupList | wc | gawk '{print $1}'`
+set n=`cat MetaDB/$MAGIC/RunList MetaDB/$MAGIC/GroupList MetaDB/$MAGIC/RunSublibrary_ofList | wc | gawk '{print $1}'`
 if ($n < 1) then 
   echo "\nERROR: No run in MetaDB has the tag: project $MAGIC"
-  echo "       Please edit the MetaDB database and/or setenv MAGIC2 to a correct value"
+  echo "       Please edit the MetaDB database and/or setenv MAGIC to a correct value"
   exit 1
 endif
 
@@ -2341,8 +2341,11 @@ if (! -d TARGET/IDX/IDX.$species) then
   if (-e TARGET/Targets/$species.DNASpikeIn.fasta.gz) echo "D\tTARGET/Targets/$species.DNASpikeIn.fasta.gz" >> TARGET/IDX/tConfig
   if (-e TARGET/Targets/$species.bacteria.fasta.gz) echo "B\tTARGET/Targets/$species.bacteria.fasta.gz" >> TARGET/IDX/tConfig  
   if (-e TARGET/Targets/$species.virus.fasta.gz) echo "V\tTARGET/Targets/$species.virus.fasta.gz" >> TARGET/IDX/tConfig  
-  
-  if (-e TARGET/GTF/$species.gtf.gz) echo "A\tTARGET/GTF/$species.gtf.gz" >> TARGET/IDX/tConfig
+
+  set toto=xxx
+  if (-e TARGET/GTF/$species.gff.gz) set toto=TARGET/GTF/$species.gff.gz
+  if (-e TARGET/GTF/$species.gtf.gz) set toto=TARGET/GTF/$species.gtf.gz
+  if ($toto != xxx)  echo "A\t$toto" >> TARGET/IDX/tConfig
 
   $sortalign --createIndex TARGET/IDX/IDX.$species -T TARGET/IDX/tConfig
 
@@ -2355,13 +2358,16 @@ set noAli=""
 if ($?MAGIC2_NO_ALI) then
   set noAli="--no_ali"
 endif
-foreach run (`cat MetaDB/$MAGIC/RunToAlignList`)
+
+foreach run (`cat MetaDB/$MAGIC/RunToAlignList MetaDB/$MAGIC/RunSublibrary_ofList | sort -u`)
   if (-e tmp/SA/$run/runStats.tsf) continue
   if (-e tmp/SA/$run/aliIsRunning) continue
   if (-d tmp/SA/$run/hits) \rm -rf tmp/SA/$run/hits
   mkdir tmp/SA/$run
   if (! -e Fastc/$run/LaneList && ! -e tmp/SA/$run/iConfig) then
-    set srr=`cat MetaDB/$MAGIC/Run2Srr.txt | gawk -F '\t' '{if($1==run)print $2;}' run=$run`
+    set srr="_x_"
+    set srr=`cat MetaDB/$MAGIC/Run2Srr.txt | gawk -F '\t' '{if($1==run)x=$2;}END{print x}' run=$run`
+    if ($srr == "_x_") set srr=$run
     echo "$srr\t$run" >>  tmp/SA/$run/iConfig
   endif
   if (-e Fastc/$run/LaneList && ! -e tmp/SA/$run/iConfig) then
@@ -4853,6 +4859,48 @@ phaseg4sp:
 phaseg4spx:
   echo "phase g4: Export gene_sponge expression tables  in RESULTS/Expression and analyse differential expression according to the Compare class"
   scripts2/geneindex.tcsh $phase
+
+foreach run (`cat MetaDB/$MAGIC/RunList`)
+  if (-e tmp/SA/$run/Smallgenes.tsf) continue
+  zcat tmp/SA/$run/hits/*.hits.gz | gawk -F '\t' '/^#/{next;}{m=$3;j=split($11,aa,"|");k=index(aa[2],"RNA"); if (j==3 && k>=1){ng[aa[2]":"aa[3]]+=m;}}END{for(g in ng)printf("%s\t%s\ti\t%d\n",run,g,ng[g]);}' run=$run >  tmp/SA/$run/smallGenes.tsf
+end
+
+echo '#' > tmp/SA/$MAGIC.smallGenes.tsf
+foreach run (`cat MetaDB/$MAGIC/RunList`)
+  if (-e tmp/SA/$run/smallGenes.tsf) mv  tmp/SA/$run/smallGenes.tsf  tmp/SA/$run/smallGenes.X.tsf
+end
+foreach run (`cat MetaDB/$MAGIC/RunsList`)
+  if (-e tmp/SA/$run.smallGenes.Y.tsf) \rm tmp/SA/$run.smallGenes.Y.tsf
+  foreach r2 (`cat MetaDB/$MAGIC/r2sublib | gawk '{if($1 == run)print $2;}' run=$run`)
+    if (-e tmp/SA/$r2/smallGenes.X.tsf) cat  tmp/SA/$r2/smallGenes.X.tsf >> tmp/SA/$run.smallGenes.Y.tsf
+    mv tmp/SA/$r2/smallGenes.X.tsf tmp/SA/$r2/smallGenes.tsf
+  end
+  if (-e tmp/SA/$run.smallGenes.Y.tsf) then
+    bin/tsf -i tmp/SA/$run.smallGenes.Y.tsf -t $run -I tsf -O tsf >> tmp/SA/$MAGIC.smallGenes.tsf
+  endif
+end
+foreach run (`cat MetaDB/$MAGIC/RunList`)
+  if (-e tmp/SA/$run/smallGenes.X.tsf) then
+    cat  tmp/SA/$run/smallGenes.X.tsf >> tmp/SA/$MAGIC.smallGenes.tsf
+    mv tmp/SA/$run/smallGenes.X.tsf tmp/SA/$run/smallGenes.tsf
+  endif
+end
+
+cat tmp/SA/$MAGIC.smallGenes.tsf | grep miRNA > _a.tsf
+bin/tsf -i _a.tsf -t ANY -O tsf -o _b
+bin/tsf -i _a.tsf -s ANY -O tsf -o _c
+bin/tsf -i _a.tsf -s ANY -t ANY -O tsf -o _d
+cat _d.tsf _b.tsf _c.tsf _a.tsf | bin/tsf -I tsf -O  tsf | bin/tsf -I tsf -O table --transpose > tmp/SA/$MAGIC.mir.table.txt
+\cp tmp/SA/$MAGIC.mir.table.txt RESULTS
+
+cat tmp/SA/$MAGIC.smallGenes.tsf | grep -v miRNA  > _a.tsf
+bin/tsf -i _a.tsf -t ANY -O tsf -o _b
+bin/tsf -i _a.tsf -s ANY -O tsf -o _c
+bin/tsf -i _a.tsf -s ANY -t ANY -O tsf -o _d
+cat _d.tsf _b.tsf _c.tsf _a.tsf | bin/tsf -I tsf -O table --transpose > tmp/SA/$MAGIC.smallGenes.table.txt
+\cp tmp/SA/$MAGIC.smallGenes.table.txt RESULTS
+
+\rm _[abcd].tsf
 
 goto phaseLoop
 
@@ -8777,12 +8825,7 @@ set toto=RESULTS/SNV/$MAGIC.mismatch_type_in_best_ali.txt
 if (1 || ! -e $toto) then
   date > $toto
   echo "Distribution of the types of mismatches in the best unique alignments, no clustering, no thresholds" >> $toto
-  # foooreach run (`cat MetaDB/$MAGIC/RunsList MetaDB/$MAGIC/GroupAdditiveList`)
-  #  cat MetaDB/$MAGIC/Error_type.txt | gawk '{ r=$1;gsub(/\"/,"",r); if(r == run)print;}' run=$run >> $toto.tmp
-  # ennnd
   cat MetaDB/$MAGIC/RunListSorted  MetaDB/$MAGIC/GroupAdditiveList ZZZZZ  MetaDB/$MAGIC/gtitle.txt ZZZZZ  MetaDB/$MAGIC/Error_type.txt  | gawk -F '\t' -f scripts2/snpSupportStat.awk  format=Error_type minMut=1 minCover=1 minF=0 >> $toto
-
-  \rm $toto.tmp
 
 endif
 

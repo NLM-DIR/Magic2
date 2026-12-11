@@ -250,139 +250,132 @@ void* f(void* arg) {
  * this code is duplicated on the GPU
  */
 
-static long int  matchSeeds (const PP *pp, const BB *bbG, BB *bb)
+static long int  matchSeedsDo (const PP *pp, const BB *bbG, BB *bb,   BigArray cwsG, BigArray cwsR)
 {
-  BigArray sms = 0 ;
-  long int nSm = 0 ;
+  BigArray sms = bb->sms ;
+  long int nSm = bigArrayMax (sms) ;
+  
+  long int i = 0, iMax = bigArrayMax (cwsG) ;
+  long int j = 0, jMax = bigArrayMax (cwsR) ;
 
-  sms = bb->sms = bigArrayHandleCreate(pp->BMAX * (1 << 20)/pp->tStep, SEEDMATCH, bb->h) ;
-  for (int kk = 0; kk < NN ; kk++)
+  
+  if (!iMax || !jMax)
+    return 0 ;
+  
+  unsigned int mask = step1 - 1 ;
+  const CW *restrict cw = bigArrp(cwsG, 0, CW) ;
+  const CW *restrict rw = bigArrp(cwsR, 0, CW) ;
+  const CW *restrict cw1;
+  const CW *restrict cwMax = cw + iMax ;
+  
+  while  (i < iMax && j < jMax)
     {
-      long int i = 0, iMax = bigArrayMax (bbG->cwsN[kk]);
-      long int j = 0, jMax = bigArrayMax (bb->cwsN[kk]);
-
-
-      if (!iMax || !jMax)
-	continue ;
-      
-      unsigned int mask = step1 - 1 ;
-      const CW *restrict cw = bigArrp(bbG->cwsN[kk], 0, CW) ;
-      const CW *restrict rw = bigArrp(bb->cwsN[kk], 0, CW) ;
-      const CW *restrict cw1;
-      const CW *restrict cwMax = cw + iMax ;
-
-#ifdef JUNK
-      unsigned int seed = rw->seed ;
-      BOOL absent = TRUE ;
-      for (i = 0 ; i < iMax ; i++, cw++)
-	if (cw->seed == seed)
-	  {
-	    fprintf (stderr, "In kk=%d seed %u found at line %ld cwNam %d %d\n", kk, seed, i, cw->nam, cw->pos) ;
-	    invokeDebugger() ;
-	    absent = FALSE ;
-	  }
-
-      if (absent)
+      if ((i & mask) == 0)
 	{
-	  fprintf (stderr, "In kk=%d seed %u not found iMax=%ld jMax =%ld\n", kk, seed, iMax, jMax) ;
-	  continue ;
-	}
-      i = 0 ;
-      cw = bigArrp(bbG->cwsN[kk], 0, CW) ;
-#endif
-      
-      while  (i < iMax && j < jMax)
-	{
-	  if (0 && kk == 1 && rw->seed == 185667857)
-	    printf("(rw->seed == 185667857)\n") ;
-	  if ((i & mask) == 0)
+	  if (rw->seed <= (unsigned int) cw->seed)
 	    {
-	      if (rw->seed <= (unsigned int) cw->seed)
-		{
-		  cw++ ;
-		  i++ ;
-		  bb->skips0++;
-		  continue;
-		}
-	      else if (rw->seed <= (unsigned int) cw->pos)
-		{
-		  cw += step1 ;
-		  i += step1 ;
-		  bb->skips1++;
-		  continue;
-		}
-	      else if (rw->seed <= (unsigned int) cw->nam)
-		{
-		  cw += step2 ;
-		  i += step2 ;
-		  bb->skips2++;
-		  continue;
-		}
-	      else if (rw->seed <= (unsigned int) cw->intron)
-		{
-		  cw += step3 ;
-		  i += step3 ;
-		  bb->skips3++;
-		  continue;
-		}
-	      else
-		{
-		  cw += step4 ;
-		  i += step4 ;
-		  bb->skips4++;
-		  continue;
-		}
+	      cw++ ;
+	      i++ ;
+	      bb->skips0++;
+	      continue;
 	    }
-	  if (cw->seed < rw->seed)
-	    /* { int di = ((i & 0xf) == 0 && (cw+16)->seed < rw->seed ? 16 : 1) ; i += di ; cw += di ; bb->skipsNotFound++ ;  } */
- 	    { i++; cw++; bb->skipsNotFound++ ; } 
-	  else if (cw->seed > rw->seed)
-	    /* { int dj = ((j & 0xf) == 0 && (rw+16)->seed < cw->seed ? 16 : 1) ; j += dj ; rw += dj ; } */
-	    { j++ ; rw++ ; }
+	  else if (rw->seed <= (unsigned int) cw->pos)
+	    {
+	      cw += step1 ;
+	      i += step1 ;
+	      bb->skips1++;
+	      continue;
+	    }
+	  else if (rw->seed <= (unsigned int) cw->nam)
+	    {
+	      cw += step2 ;
+	      i += step2 ;
+	      bb->skips2++;
+	      continue;
+	    }
+	  else if (rw->seed <= (unsigned int) cw->intron)
+	    {
+	      cw += step3 ;
+	      i += step3 ;
+	      bb->skips3++;
+	      continue;
+	    }
 	  else
 	    {
-	      long int i1 = i ;
-	      bb->skipsFound++ ;
-
-	      for (cw1 = cw ; cw1 < cwMax ; i1++, cw1++)
-		{
-		  if ((i1 & mask) == 0)
-		    continue ;
-		  if (cw1->seed != rw->seed)
-		    break ;
-		  /* create a match record */
-		  SEEDMATCH *smp = bigArrayp (sms, nSm++, SEEDMATCH) ;
-#ifdef VECTORIZED_MEM_CPY
-		  
-		  __m128i u = _mm_load_si128((__m128i*)rw) ;
-		  __m128i v = _mm_load_si128((__m128i*)cw1) ;
-		  
-		  __m128i mask = _mm_set_epi32(~0, ~0, ~0, 0) ;
-		  
-		  _mm_store_si128((__m128i*)smp,   _mm_and_si128(u, mask)) ;
-		  _mm_store_si128((__m128i*)smp+1, _mm_and_si128(v, mask)) ;  
-
-#else		  
-		  smp->readSeed = smp->targetSeed = 0 ;
-		  
-		  smp->read = rw->nam ;
-		  smp->x1 = rw->pos ;
-		  smp->readFlags = rw->intron ;
-		  
-		  smp->target = cw1->nam ;
-		  smp->a1 = cw1->pos ;
-		  smp->targetFlags = cw1->intron ;
-#endif
-		}
-	      j++ ; rw++ ;
+	      cw += step4 ;
+	      i += step4 ;
+	      bb->skips4++;
+	      continue;
 	    }
 	}
+      if (cw->seed < rw->seed)
+	/* { int di = ((i & 0xf) == 0 && (cw+16)->seed < rw->seed ? 16 : 1) ; i += di ; cw += di ; bb->skipsNotFound++ ;  } */
+	{ i++; cw++; bb->skipsNotFound++ ; } 
+      else if (cw->seed > rw->seed)
+	/* { int dj = ((j & 0xf) == 0 && (rw+16)->seed < cw->seed ? 16 : 1) ; j += dj ; rw += dj ; } */
+	{ j++ ; rw++ ; }
+      else
+	{
+	  long int i1 = i ;
+	  bb->skipsFound++ ;
+	  
+	  for (cw1 = cw ; cw1 < cwMax ; i1++, cw1++)
+	    {
+	      if ((i1 & mask) == 0)
+		continue ;
+	      if (cw1->seed != rw->seed)
+		break ;
+	      /* create a match record */
+	      SEEDMATCH *smp = bigArrayp (sms, nSm++, SEEDMATCH) ;
+#ifdef VECTORIZED_MEM_CPY
+	      
+	      __m128i u = _mm_load_si128((__m128i*)rw) ;
+	      __m128i v = _mm_load_si128((__m128i*)cw1) ;
+	      
+	      __m128i mask = _mm_set_epi32(~0, ~0, ~0, 0) ;
+	      
+	      _mm_store_si128((__m128i*)smp,   _mm_and_si128(u, mask)) ;
+	      _mm_store_si128((__m128i*)smp+1, _mm_and_si128(v, mask)) ;  
+	      
+#else		  
+	      smp->readSeed = smp->targetSeed = 0 ;
+	      
+	      smp->read = rw->nam ;
+	      smp->x1 = rw->pos ;
+	      smp->readFlags = rw->intron ;
+	      
+	      smp->target = cw1->nam ;
+	      smp->a1 = cw1->pos ;
+	      smp->targetFlags = cw1->intron ;
+#endif
+	    }
+	  j++ ; rw++ ;
+	}
+    }
+  return nSm ;
+}  /* matchSeedsDo */
+
+/**************************************************************/
+
+static long int  matchSeeds (const PP *pp, const BB *bbG, BB *bb)
+{
+  long int nSm = 0 ;
+
+  bb->sms = bigArrayHandleCreate(pp->BMAX * (1 << 20)/pp->tStep, SEEDMATCH, bb->h) ;
+  for (int kk = 0; kk < NN ; kk++)
+    {
+      BigArray cwsG =bbG->cwsN[kk] ;
+      BigArray cwsR =bb->cwsN[kk] ;
+      nSm += matchSeedsDo (pp, bbG, bb, cwsG, cwsR) ;
       bigArrayDestroy (bb->cwsN[kk]) ; bb->cwsN[kk] = 0 ; /* the read seeds are no longer needed */
     }
-
-  if (pp->debug)
-    fprintf (stderr, "..MatchSeedsDo2 found %ld seed-matches\n", nSm) ;
-
+  if (bb->cwsSmallGenes)
+    {
+      BigArray cwsG =bbG->cwsSmallGenes ;
+      BigArray cwsR =bb->cwsSmallGenes ;
+      nSm += matchSeedsDo (pp, bbG, bb, cwsG, cwsR) ;
+      bigArrayDestroy (bb->cwsSmallGenes) ; bb->cwsSmallGenes = 0 ; /* the read seeds are no longer needed */
+    }
   return nSm ;
 }  /* matchSeeds */
 
@@ -395,10 +388,10 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
   BigArray hits = 0 ;
   BigArray intronHits = 0 ;
   long int nn = 0, k = 0, kk = 0 ;
-  int targetMax = dictMax (pp->bbG.dict) << 1 ;
-
+  int targetMax = (dictMax (pp->bbG.dict) << 2) | 0x1 ;  /* we need | 0x1   2026_12_01 */
   int chromA = 0, chromLength = 0 ;
   const long unsigned int mask26 = (1L << 26) - 1 ;
+  const int smallSeedLength = 9  ;
   const int seedLength = pp->seedLength ;
   const int intronBonus = 1 ;
   int nTooManyRepeats = 0 ;
@@ -440,32 +433,32 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 	  if (0 && useIntronSeeds) continue ;
 	  nn++ ;
 	  hit = bigArrayp (hits, k++, HIT) ;
-	  hit->read = smp->read >> 1 ;
+	  hit->read = smp->read >> 2 ;
 	  a1 = smp->a1 ;
 	  x1 = smp->x1 ;
 	  chromUp ^= readUp ; /* we want to be on strand plus of the read */
 	  readUp = 0 ;
-	  if (! chromUp)  /* plus strand of the genome */
+	  if (! chromUp)  /* readUp agrees with chromUp, plus strand of the genome */
 	    {
 	      hit->a1 =
 		a1            /* position of the first base of the seed */
 		- x1          /* locate the virtual position of base 0 of the read */
 		+ 1 ;         /* avoid zero */
 	      hit->x1 = x1 << 3 ;  /* reserve 3 bits for the intron seeds */
-	      hit->chrom = smp->target & 0xfffffffe ; /* to select plus strand, kill the last bit */
+	      hit->chrom = smp->target & (~0x1) ; /* zero the strand bit */
 	      if (hit->x1 > absoluteX1Max)
 		messcrash ("read coordinate x1=%d too large, please edit the source code", x1) ;
-	      hit->x1 = ( hit->x1 << NTARGETREPEATBITS) | nTargetRepeats ;  /* all intron seeds are valuable */			
+	      hit->x1 = ( hit->x1 << NTARGETREPEATBITS) | nTargetRepeats ;  /* store inside x1 */
 	    }
 	  else    /* minus strand of the genome */
 	    {
+	      hit->chrom = smp->target | 0x1 ; /* set the strand bit */
 	      hit->a1 =
 		a1            /* position of the first base of the seed */
-		+ (seedLength - 1)  /* go the last base of the seed */
+		+ (((smp->target & 0x2) ? smallSeedLength : seedLength) - 1)  /* go the last base of the seed */
 		+ x1   /* locate the virtual position of base 0 of the read */
 		+ 1 ;  /* avoid zero */
 	      hit->x1 = x1 << 3 ;  /* reserve 3 bits for the intron seeds */
-	      hit->chrom = smp->target | 0x1 ; /* to select minus strand, set the last bit */
 	      if (hit->x1 > absoluteX1Max)
 		messcrash ("read coordinate x1=%d too large, please edit the source code", x1) ;
 	      hit->x1 = ( hit->x1 << NTARGETREPEATBITS) | nTargetRepeats ;  /* all intron seeds are valuable */			
@@ -485,7 +478,7 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 	  readUp = 0 ;
 	  hit = 0 ;
 	  
-	  if (! chromUp)  /* plus strand on the read and on the genome */
+	  if (! chromUp)  /* readUp agrees with chromUp, plus strand of the genome */
 	    {
 	      a1 = smp->a1 ;       /* first base of intron in the genome, in bio coordinates */
 	      x1 = smp->x1 + da1 ;  /* matching base on the read */
@@ -493,8 +486,8 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 	      /* Create a hit to the last two bases of the donor exon (x1-2 / a1-2) */
 	      nn++ ;
 	      hit = bigArrayp (hits, k++, HIT) ;
-	      hit->read = smp->read >> 1 ;
-	      hit->chrom = smp->target & 0xfffffffe ; /* to select plus strand, kill the last bit */
+	      hit->read = smp->read >> 2 ;
+	      hit->chrom = smp->target & (~0x1) ; /* zero the strand bit */
 	      if (0 && isIntronDown == 0) hit->chrom |= 0x1 ; /* to cluster on the correct strand of the chroms */
 	      hit->x1 =
 		((x1 - 2) << 3)   /* reserve 3 bits for the intron seeds */
@@ -510,18 +503,11 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 		messcrash ("read coordinate x1=%d too large, please edit the source code", x1) ;
 	      hit->x1 = ( hit->x1 << NTARGETREPEATBITS) | 0x1 ;  /* all intron seeds are valuable */
 	      
-	      intronHit = bigArrayp (intronHits, nIntronHits++, INTRONHIT) ;
-	      intronHit->chrom =  smp->target & 0xfffffffe ; /* to select plus strand, kill the last bit */
-	      intronHit->read = smp->read >> 1 ;
-	      intronHit->a1 = a1 - 1 ;  /* last base of first exon */
-	      intronHit->a2 = a1 + da ; /* first base of second exon */
-	      intronHit->x1 = x1 - 1 ;  /* last base of first exon */
-	      intronHit->x2 = x1 ;      /* first base of second exon */
 	      /* Create a hit to the first two bases of the acceptor exon (x1/ a1 + da) */
 	      nn++ ;
 	      hit = bigArrayp (hits, k++, HIT) ;
-	      hit->read = smp->read >> 1 ;
-	      hit->chrom = smp->target & 0xfffffffe ; /* to select plus strand, kill the last bit */
+	      hit->read = smp->read >> 2 ;
+	      hit->chrom = smp->target & (~0x1) ; /* zero the strand bit */
 	      if (0 && isIntronDown == 0) hit->chrom |= 0x1 ; /* to cluster on the correct strand of the chroms */
 	      hit->x1 =
 		((x1) << 3)   /* reserve 3 bits for the intron seeds */
@@ -536,16 +522,22 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 	      if (hit->x1 > absoluteX1Max)
 		messcrash ("read coordinate x1=%d too large, please edit the source code", x1) ;
 	      hit->x1 = ( hit->x1 << NTARGETREPEATBITS) | 0x1 ;  /* all intron seeds are valuable */
-	    }
-	  
+
+	      intronHit = bigArrayp (intronHits, nIntronHits++, INTRONHIT) ;
+	      intronHit->chrom = smp->target & (~0x1) ; /* zero the strand bit */
+	      intronHit->read = smp->read >> 2 ;
+	      intronHit->a1 = a1 - 1 ;  /* last base of first exon */
+	      intronHit->a2 = a1 + da ; /* first base of second exon */
+	      intronHit->x1 = x1 - 1 ;  /* last base of first exon */
+	      intronHit->x2 = x1 ;      /* first base of second exon */
+	    }	  
 	  else  /* plus strand on the read and minus strand  on the genome */
 	    {
 	      a1 = smp->a1 ;       /* first base of intron in the genome, in bio coordinates */
-	      x1 = smp->x1 + (seedLength - da1) - 1 ;  /* matching base on the read */
+	      x1 = smp->x1 + (((smp->target & 0x2) ? smallSeedLength : seedLength) - da1) - 1 ;  /* matching base on the read */
 	      
 	      intronHit = bigArrayp (intronHits, nIntronHits++, INTRONHIT) ;
-	      intronHit->chrom =  smp->target | 0x1 ; /* to select plus strand, kill the last bit */
-	      intronHit->read = smp->read >> 1 ;
+	      intronHit->chrom = smp->target | 0x1 ; /* set the strand bit */
 	      intronHit->x1 = x1 ;
 	      intronHit->x2 = x1 + 1 ;
 	      intronHit->a2 = a1 - 1 ; /* first base of intron */
@@ -554,7 +546,7 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 	      if (intronHit->chrom != chromA)
 		{
 		  chromA = intronHit->chrom ;
-		  Array dnaG = arr (pp->bbG.dnas, chromA >> 1, Array) ;
+		  Array dnaG = arr (pp->bbG.dnas, chromA >> 2, Array) ;
 		  chromLength = arrayMax (dnaG) ;
 		}
 	      if (1)
@@ -566,8 +558,8 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 	      /* Create a hit to the first two bases of the acceptor exon (x1+1,x1+2 / a1-1,a1-2) */
 	      nn++ ;
 	      hit = bigArrayp (hits, k++, HIT) ;
-	      hit->read = smp->read >> 1 ;
-	      hit->chrom = smp->target | 0x1 ; /* to select minus strand, set the last bit */
+	      hit->read = smp->read >> 2 ;
+	      hit->chrom = smp->target | 0x1 ; /* set the strand bit */
 	      if (0 && isIntronDown == 0) hit->chrom ^= 0x1 ; /* to cluster on the correct strand of the chroms */
 	      hit->x1 =
 		((x1 + 1) << 3)   /* reserve 3 bits for the intron seeds */
@@ -584,8 +576,8 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 	      /* Create a hit to the last two bases of the donor exon (x1-1,x1/ a1 + da+1,a1+da) */
 	      nn++ ;
 	      hit = bigArrayp (hits, k++, HIT) ;
-	      hit->read = smp->read >> 1 ;
-	      hit->chrom = smp->target | 0x1 ; /* to select minus strand, set the last bit */
+	      hit->read = smp->read >> 2 ;
+	      hit->chrom = smp->target | 0x1 ; /* set the strand bit */
 	      if (0 && isIntronDown == 0) hit->chrom ^= 0x1 ; /* to cluster on the correct strand of the chroms */
 	      hit->x1 =
 		((x1 - 1) << 3)   /* reserve 3 bits for the intron seeds */
@@ -822,7 +814,7 @@ static void exportDoNoGz (const PP *pp, BB *bb)
   char *runNam = hprintf (h, "hits/%s.%d.hits", run, bb->lane) ;
   ACEOUT ao = aceOutCreate (pp->outFileName, runNam, pp->gzo, h) ;
   aceOutDate (ao, "###", "sortaling hits") ;
-  
+  RunSTAT *rs = arrayp (pp->runStats, bb->run, RunSTAT) ;
   sortAlignTableCaption (pp, ao) ;
 
   for (ii = 0 ; ii < aMax ; ii++, ap++)
@@ -835,18 +827,51 @@ static void exportDoNoGz (const PP *pp, BB *bb)
       int a2 = ap->a2 ;
       int nerr = ap->nErr ;
       int nN = ap->nN ;
-
+      int mult = bb->multiplicity ? arr (bb->multiplicity, read >> 1, int) : 1 ;
       if (read)
 	{
-	  aceOutf (ao, "%s/%s%s", run, dictName (dict, read >> 1), (pairedEnd ? ((read & 0x1 )? "<" : ">") : "")) ; 
+	  if (bb->lostReadNaming)
+	    aceOutf (ao, "%s/zz.%d.%d#%d", run, bb->lane, read>>1, mult) ;
+	  else
+	    aceOutf (ao, "%s/%s%s", run, dictName (dict, read >> 1), (pairedEnd ? ((read & 0x1 )? "<" : ">") : "")) ; 
 	  aceOutf (ao, "\t%d", ap->chainScore) ;
-	  aceOutf (ao, "\t%d", 1) ; /* ap->multiplicity */
+	  aceOutf (ao, "\t%d", mult) ; 
 	  aceOutf (ao, "\t%d", ap->rightClip - ap->leftClip) ;
 	  aceOutf (ao, "\t%d\t%d\t%d", ap->chainAli, x1, x2) ;
-	  
-	  aceOutf (ao, "\t%c\t-", ap->targetClass) ;
-	  aceOutf (ao, "\t%d", ap->nChains) ; /* ap->targetMultiplicity */
-	  aceOutf (ao, "\t%s", dictName (dictG, chrom >> 1)) ; 
+	  BOOL isS = FALSE ;
+	  if (ap->targetClass == 's')
+	    {
+	      const char *cq, *cr, *cp =dictName (dictG, chrom >> 1) ;
+	      int k1 = 0,  k2 = 0, k3 = 0 ;
+	      cq = cp ; while (*cp != '|' && *cq) { k1++ ; cq++ ;}
+	      if (*cq == '|')
+		{
+		  cr = cq+1 ; while (*cr != '|' && *cr) { k2++ ; cr++ ; }
+		  if (*cq == '|')
+		    {
+		      char buf [k1 + k2 + strlen(cr) + 8] ;
+		      strcpy (buf, cp) ;
+		      if (pp->smallGenesTDict)
+			if (dictFind (pp->smallGenesTDict, buf+k1+1, &k3)) 
+			  keySet (rs->smallGenesTCounts, k3) += mult ;
+		      
+		      buf[k1] = buf[k1 + k2 + 1] = 0 ;
+		      aceOutf (ao, "\t%s\t%s\t%d\t%s"
+			       , buf + k1 + 1
+			       , buf + k1 + k2 + 2
+			       , ap->nChains
+			       , buf
+			       ) ;
+			isS = TRUE ;
+		    }
+		}
+	    }
+	  if (! isS)
+	    {
+	      aceOutf (ao, "\t%c\t-", ap->targetClass) ;
+	      aceOutf (ao, "\t%d", ap->nChains) ; /* ap->targetMultiplicity */
+	      aceOutf (ao, "\t%s", dictName (dictG, chrom >> 1)) ;
+	    }
 	  aceOutf (ao, "\t%d\t%d", a1, a2) ;
 	  aceOutf (ao, "\t%d\t%d", nN, nerr) ;
 	  aceOutf (ao, "\t%s", ap->errShort ? dictName (errDict, ap->errShort) : "-") ;
@@ -1195,7 +1220,8 @@ static void saCpuSortJoinSort (const PP *pp, BB *bb)
   for (int k = 0 ; k < NN ; k++)
     if (bb->cwsN[k])
       bb->gpu += saSort (bb->cwsN[k], 1) ; /* cwOrder */
-
+  if (bb->cwsSmallGenes)
+    bb->gpu += saSort (bb->cwsSmallGenes, 1) ; /* cwOrder */
   /* match the sorted read seeds to the sorted target seeds */
   if (bb->length)
     nn = matchSeeds (pp, &(pp->bbG), bb) ;
@@ -1331,8 +1357,8 @@ static BOOL saIsRunRepeated (const PP *pp, BB *bb)
     {
       rp = arrayp (rps, irp++, RPAIR) ;
       rp->id = id ;
-      rp->dna1 = bigArr (bb->dnas, id, Array) ;
-      rp->dna2 = bigArr (bb->dnas, id + 1, Array) ;
+      rp->dna1 = arr (bb->dnas, id, Array) ;
+      rp->dna2 = arr (bb->dnas, id + 1, Array) ;
       rp->mult = 1 ;
     }
   arraySort (rps, rPairOrder) ;
@@ -1394,7 +1420,9 @@ static void wholeWork (const void *vp)
 		  , bb.nSeqs, nReads, nnReads, bb.length, bbG.length) ;
 	}
 
-      saCodeSequenceSeeds (pp, &bb, pp->iStep) ;
+      BOOL hasSmall = saCodeSequenceSeeds (pp, &bb, pp->iStep) ;
+      if (hasSmall && pp->bbG.cwsSmallGenes)
+	saCodeSmallGenesSeeds (pp, &bb) ;
       saSortJoinSort (pp, &bb) ;
       saAlignDo (pp, &bb) ;
 
@@ -2083,11 +2111,6 @@ int main (int argc, const char *argv[])
   getCmdLineText (h, &argc, argv, "-t", &(p.tFileName)) ;
   getCmdLineText (h, &argc, argv, "-T", &(p.tConfigFileName)) ;
   p.createIndex = getCmdLineText (h, &argc, argv, "--createIndex", &(p.indexName)) ;
-  if (! p.createIndex)
-    {
-      p.createIndex |= p.createSmallGenesIndex = getCmdLineText (h, &argc, argv, "--createSmallGenesIndex", &(p.indexName)) ;
-      p.createIndex |= p.createLongRnasIndex = getCmdLineText (h, &argc, argv, "--createLongRnasIndex", &(p.indexName)) ;
-    }
   
   p.noJump = getCmdLineBool (&argc, argv, "--noJump") ;
   
@@ -2107,16 +2130,6 @@ int main (int argc, const char *argv[])
 	saUsage ("--createIndex requires providing a target parameter -t or -T", argc, argv) ;
       if ( p.tFileName &&  p.tConfigFileName)
 	saUsage ("conflicting parameters -t and -T, both define the targets", argc, argv) ;
-    }
-  if (p.createLongRnasIndex)
-    {
-      if (p.tConfigFileName)
-	saUsage ("--createLongRnasIndex does not handle -T", argc, argv) ;
-    }
-  if (p.createSmallGenesIndex)
-    {
-      if (p.tConfigFileName)
-	saUsage ("--createLongRnasIndex does not handle -T", argc, argv) ;
     }
   
   if (! p.indexName)
@@ -2159,6 +2172,7 @@ int main (int argc, const char *argv[])
   if (getCmdLineBool (&argc, argv, "--AZ")) { p.bigWig = FALSE ; p.wigAZ = TRUE ; }
   p.tabular = getCmdLineBool (&argc, argv, "--tabular") ;
   p.qualityFactors = getCmdLineBool (&argc, argv, "--quality_factors") ;
+  p.keepReadNames = getCmdLineBool (&argc, argv, "--keepReadNames") ;
   if (p.sam || p.bam)
     {
       p.hitsFormat = FALSE ;
@@ -2567,7 +2581,8 @@ int main (int argc, const char *argv[])
       if (! p.bbG.cwsN[0] && ! p.bbG.gpu_idx)
 	messcrash ("matchSeeds received no target words") ;
       saGffBinaryParser (&p) ;
-      
+      if (p.bbG.cwsSmallGenes)
+	p.smallGenesTDict = dictHandleCreate (1024, p.h) ;
       /* map the reads to the genome in parallel */
 
       /* first we register the topology of our workflow (pass == 0)
@@ -2585,8 +2600,9 @@ int main (int argc, const char *argv[])
 	  else
 	    channelAddSources (p.aeChan, 1) ;
 		  
-	  if ((! p.sam && ! p.bam)  || !i) 
+	  if ((! p.sam && ! p.bam && ! p.bbG.cwsSmallGenes)  || !i) 
 	    { /* only 1 export agent in sam case */
+	      /* also if small genes because we count in p.smallGenesTDict and smallGenesTCounts */
 	      if (pass)
 		wego_go (export, &p, PP) ;
 	      else
@@ -2837,33 +2853,6 @@ int main (int argc, const char *argv[])
   wego_flush () ; /* flush the wego logs to stderr */
 
  done:
-  if (p.createIndex && p.smallGenes && arrayMax (p.smallGenes) > 64)
-    { /* iterate index creation by adding a small gene index automatically derived from the gff file */
-      vTXT txt = vtxtHandleCreate (h) ;
-      
-      vtxtPrintf (txt, "%s --createSmallGenesIndex %s -t %s/smallGenes.fasta.gz --seedLength 9"
-		  , argv[0]
-		  , p.indexName
-		  , p.indexName
-		  ) ;
-      // fprintf (stderr, 	"### %s\n", vtxtPtr (txt)) ;	  
-      system (vtxtPtr (txt)) ;
-    }
-
-  if (p.createIndex && p.longRnas && arrayMax (p.longRnas) > 8)
-    { /* iterate index creation by adding a longRNA index automatically derived from the gff file */
-      vTXT txt = vtxtHandleCreate (h) ;
-      
-      vtxtPrintf (txt, "%s --createLongRnaIndex %s -t %s/longRNAs.fasta.gz --seedLength %d"
-		  , argv[0]
-		  , p.indexName
-		  , p.indexName
-		  , p.seedLength
-		  ) ;
-
-      // fprintf (stderr, 	"### %s\n", vtxtPtr (txt)) ;	  
-      system (vtxtPtr (txt)) ;
-    }
 
   if (1)
     {

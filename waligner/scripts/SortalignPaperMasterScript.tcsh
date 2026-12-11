@@ -220,6 +220,10 @@ setenv SV     v130.82.18M.wig.nov15     # same but added the short runs now auto
 setenv SVlast v130.82.18M.wig.nov15
 setenv SV     v131.82.16M.wig.nov16     # same seed 16 ATTENTION reset seedLength to 18 below to change back
 setenv SVlast v131.82.16M.wig.nov16
+setenv SV     v132.83.18M.wig.dec2     # new index, smallGenes target automatic
+setenv SVlast v132.83.18M.wig.dec2
+setenv SV     v133.83.18M.wig.dec10    # fixed a bug of v132 hit->chrom related to encoding smallGenes
+setenv SVlast v133.83.18M.wig.dec10
 
 if ($SV == $SVlast) then
   \cp  /home/mieg/ace/bin.$ACEDB_MACHINE/sortalign bin/sortalign.$SV
@@ -237,10 +241,11 @@ setenv EXPORTWIGGLES 1
 setenv EXPORTWIGGLEENDS 0
 setenv SETERRCOST 4
 unsetenv SETERRCOST 
-setenv seedLength 18
 setenv seedLength 16
+setenv seedLength 18
 setenv maxTargetRepeats 31
 setenv maxTargetRepeats 82   # 82 = index of May, 81 = index of july with masking
+setenv maxTargetRepeats 83   # 83 = index of dec-2026, no masking, smallGenes
 
 
 ##       SortalignPaperMasterScript.tcsh
@@ -288,7 +293,7 @@ setenv methods "$allMethods"
 # setenv methods "012_SortAlignG3R3"
 
 set createIndex=0
-if ($createIndex == 1)  setenv methods "011_SortAlignG6R3 012_SortAlignG3R3 21_HISAT2_4threads"
+if ($createIndex == 1)  setenv methods "011_SortAlignG6R3 012_SortAlignG3R3"
 if ($createIndex == 11)  setenv methods "011_SortAlignG6R3"
 if ($createIndex == 12)  setenv methods "012_SortAlignG3R3"
 # setenv methods "011_SortAlignG6R3"
@@ -328,7 +333,8 @@ if (0) then
   echo GRCh38 > S_2_clipped/target
 endif
 
-setenv SHORT_runs "S_1 S_2 S_1_clipped S_2_clipped"
+setenv SHORT_runs "S_1 S_2 S_1_clipped S_2_clipped S_1_clip_small S_2_clip_small"
+setenv SHORT_runs "S_1 S_2  S_1_clip_small S_2_clip_small"
 
 
 setenv bigIlluminaRuns "RNA_PolyA_A_1_50Gb RNA_PolyA_B_1_47Gb "

@@ -283,7 +283,7 @@ static BOOL chenillette (Array  dnaArray, int x, int width, int *dxLp, int *dxRp
   memcpy (chenille, dna + x, width) ; 
   /* move left */
   for (ccp = dna + x, i = 0, jL = -1, cp = chenille ; *cp == *ccp && i + x >= 0 ; 
-       ccp--, i--, cp = chenille + ((x*width+i) % width))
+       ccp--, i--, cp = chenille + (((x+1)*width+i) % width))
     jL++ ;
   /* move right */
   for (ccp = dna + x + width, i = jR = 0, cp = chenille ; *cp == *ccp  && x + i + width < xMax; 
@@ -547,10 +547,15 @@ static int alignFormatLeftOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna, 
 	      zp->chrom = up->chrom ^ 0x1 ;
 	      zp->a1 = up->a1 - (up->chrom & 0x1 ? -1 : 1) ;
 	      zp->run = bb->run ;
-	      zp->n = 1 ;
+	      zp->n = mult ;
 	      doUpper = TRUE ;
-	      bb->runStat.nClippedPolyT++ ;
+	      bb->runStat.nClippedPolyT += mult ;
 	      leftClip = x1 - 1 ;
+	      if (up->read & 0x1) 
+		bb->runStat.p.nClippedBase2 -= leftClip * mult ; /* number of bases after clipping */
+	      else
+		bb->runStat.p.nClippedBase1 -= leftClip * mult ; /* number of bases after clipping */
+
 	      goto done ; /* do not polute the search for the adaptor with the presence of a polyT */
 	    }
 	  
@@ -610,8 +615,12 @@ static int alignFormatLeftOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna, 
 			    }
 #endif
 			  doUpper = TRUE ;
-			  bb->runStat.nClippedSls[iSl]++ ;
+			  bb->runStat.nClippedSls[iSl] += mult ;
 			  leftClip = x1 - 1 + di ;
+			  if (up->read & 0x1) 
+			    bb->runStat.p.nClippedBase2 -= di * mult ; /* number of bases after clipping */
+			  else
+			    bb->runStat.p.nClippedBase1 -= di * mult ; /* number of bases after clipping */
 			  up->x1 += di ;
 			  up->a1 += (up->a1 < up->a2 ? di :- di) ;
 			  for (ALIGN *vp = up ; vp->read == up->read && vp->chain == up->chain ; vp++)
@@ -654,9 +663,15 @@ static int alignFormatLeftOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna, 
 			  
 			  doUpper = TRUE ;
 			  if (up->read & 0x1) 
-			    bb->runStat.p.nClippedAdaptor2L += mult ;
+			    {
+			      bb->runStat.p.nClippedAdaptor2L += mult ;
+			      bb->runStat.p.nClippedBase2 -= n * mult ; /* number of bases after clipping */
+			    }
 			  else
-			    bb->runStat.p.nClippedAdaptor1L += mult ;
+			    {
+			      bb->runStat.p.nClippedAdaptor1L += mult ;
+			      bb->runStat.p.nClippedBase1 -= n * mult ; /* number of bases after clipping */
+			    }
 			  leftClip = x1 - 1 + di ;
 			  up->x1 += di ;
 			  up->ali -= di ;
@@ -734,7 +749,7 @@ static int alignFormatRightOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna,
       if (ii0 == iiMax - 1 || up[1].read != up[0].read)
 	/* isLast, proceed and look for polyA and adaptors */ ;
       else
-	{ /* even if we change chain, we do not want i think to seach a polyA or adaptor */
+	{ /* even if we change chain, we do not want i think to search a polyA or adaptor */
 	  int dx1 = up[1].x1 - up[0].x2 - 1 ;
 	  if (dx1 >= 0 && dx1 < 32 && dx > dx1)
 	    {
@@ -778,9 +793,13 @@ static int alignFormatRightOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna,
 		  zp->chrom = up->chrom ;
 		  zp->a1 = up->a2 + (up->chrom & 0x1 ? -1 : 1) ;
 		  zp->run = bb->run ;
-		  zp->n = 1 ;
+		  zp->n = mult ;
 		  doUpper = TRUE ;
-		  bb->runStat.nClippedPolyA++ ;
+		  if (up->read & 0x1) 
+		    bb->runStat.p.nClippedBase2 -= nA * mult ; /* number of bases after clipping */
+		  else
+		    bb->runStat.p.nClippedBase1 -= nA * mult ; /* number of bases after clipping */
+		  bb->runStat.nClippedPolyA += mult ;
 		  rightClip = x2 ;
 		  goto done ; /* do not polute the search for the adaptor with the presence of a polyA */
 		}
@@ -828,7 +847,7 @@ static int alignFormatRightOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna,
 		      cp = arrp (dna, x2 - di, char) ; /* x2 =  first unaligned base */
 		      for (i = 0 ; i < dx + di && i < iMax ; i++)
 			n +=  (cp[i] == sl[i] ? 1 : 0) ;
-		      if (n > 6 && 10 * n >= 9 * i)
+		      if ((n >= 12 ) || (n > 6 && 10 * n >= 9 * i))
 			{
 #ifdef JUNK			  
 			  /* check that the prefix including an extra donor 'gt' 
@@ -843,8 +862,12 @@ static int alignFormatRightOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna,
 			    }
 #endif
 			  doUpper = TRUE ;
-			  bb->runStat.nClippedSls[iSl]++ ;
+			  bb->runStat.nClippedSls[iSl]+= mult ;
 			  rightClip = x2 + 1 - di ;
+			  if (up->read & 0x1) 
+			    bb->runStat.p.nClippedBase2 -= di * mult ; /* number of bases after clipping */
+			  else
+			    bb->runStat.p.nClippedBase1 -= di * mult ; /* number of bases after clipping */
 			  up->x2 -= di ;
 			  up->a2 -= (up->a1 < up->a2 ? di :- di) ;
 			  int jj = ii0 ;
@@ -884,15 +907,22 @@ static int alignFormatRightOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna,
 		  cp = arrp (dna, x2 - di, char) ; /* x2 =  first unaligned base */
 		  for (i = 0 ; i < dx + di && i < iMax ; i++)
 		    n +=  (cp[i] == adaptor[i] ? 1 : 0) ;
-		  if (n > 6 && 10 * n >= 9 * i)
+		  if ((n >= 12 ) || (n > 6 && 10 * n >= 9 * i))
 		    {
 		      ALIGN *vp ;
 		      doUpper = TRUE ;
 		      if (up->read & 0x1) 
-			bb->runStat.p.nClippedAdaptor2R += mult ;
+			{
+			  bb->runStat.p.nClippedAdaptor2R += mult ;
+			  bb->runStat.p.nClippedBase2 -= n * mult ; /* number of bases after clipping */
+			}
 		      else
-			bb->runStat.p.nClippedAdaptor1R += mult ;
+			{
+			  bb->runStat.p.nClippedAdaptor1R += mult ;
+			  bb->runStat.p.nClippedBase1 -= n * mult ;
+			}
 		      rightClip = x2 - di ;
+
 		      up->x2 -= di ;
 		      up->ali -= di ;
 		      up->a2 -= (up->a1 < up->a2 ? di :- di) ;
@@ -1670,6 +1700,7 @@ static Array alignAdjustExonChainImage (const PP *pp, BB *bb, KEYSET ks, Array b
   cp = arrayp (dnaI, jj+k, char) ; /* make room */
   cp = arrp (dnaI, jj, char) ;
 
+  vp->a2 = vp->a2 >= arrayMax (dnaG) ? arrayMax (dnaG) -1 : vp->a2 ;
   cq = arrp (dnaG, vp->a2 , char) ;
   if (k > 0)
     {
@@ -2649,6 +2680,8 @@ static void alignSelectBestDynamicPath (const PP *pp, BB *bb, Array aaa, Array a
 	      vp->score = vp->ali - errCost * vp->nErr ;
 	      if (vp->score < -10)
 		continue ;
+	      if (vp->targetClass == 's')
+		vp->score += 4 ;
 	      chainX2 = vp->x2 ;
 	      chainAli += vp->ali ;
 	      chainErr += vp->nErr ;
@@ -3021,6 +3054,7 @@ static void  alignDoRegisterOnePair (const PP *pp, BB *bb, BigArray aaa, Array a
 		  bb->runStat.nAlignments += mult ;
 		  bb->runStat.nMultiAligned[0] += mult ;
 		  nChains = 1 ;
+		  array (bb->runStat.alignedLengthDistribution, ap->chainAli, long int) += mult ;
 		  if (ap->chainErr == 0 && ap->leftClip + ap->chainAli >= ap->rightClip)
 		    {
 		      bb->runStat.nPerfectReads += mult ;
@@ -3155,8 +3189,8 @@ static void  alignDoRegisterOnePair (const PP *pp, BB *bb, BigArray aaa, Array a
 		  }
 
 		myDnaG = chrom & 0x1 ? dnaGR : dnaG ;
-		zp->a1 = a2 + 1 ;
-		zp->a2 = b1 - 1 ;
+		zp->a1 = a2 + 1 < arrayMax (myDnaG) ? a2 + 1 : arrayMax (myDnaG) - 1 ;
+		zp->a2 = b1 > 0 ? b1 - 1 : 0 ;
 		zp->n += (read & 0x1 ? 0 : mult ) ;
 		zp->nR += (read & 0x1 ? mult : 0 ) ;
 		const char *cp = arrp (myDnaG, zp->a1 - 1, char) ;
@@ -3405,7 +3439,8 @@ static void alignDoOneRead (const PP *pp, BB *bb
   for (ii = 0, hit = bigArrp (hits, 0, HIT) ; ii < iMax ; ii++, hit++)
     {
       int read = hit->read ;
-      int chrom = hit->chrom ;
+      int chrom = ((hit->chrom >> 2)<<1) | (hit->chrom & 0x1)  ;
+      BOOL isSmallGene = hit->chrom & 0x1 ;
       BOOL isDown = TRUE ;
       BOOL isDown2 = TRUE ;
       BOOL isIntron = ((hit->x1  >> NTARGETREPEATBITS )  & 0x7) ? TRUE : FALSE ;
@@ -3501,9 +3536,10 @@ static void alignDoOneRead (const PP *pp, BB *bb
 	{
 	  chromOld = 0 ;
 	  int a0 = a1, x0 = x1 ;
+	  int myMinAli = isSmallGene ? 9 : 22 ;
 	  if (debug) fprintf (stderr, "Hit %ld\tr=%d\t%d\t%d\tc=%d\t%d\t%d\tbefore align\t%s\t%u lane=%d r=%s\n"
 				   , ii, read, x1, x2, chrom, a1, a2, dictName (pp->bbG.dict, chrom >> 1), hit->a1, bb->lane, dictName (bb->dict, read >> 1))  ;
-	  if (alignExtendHit (dna, dnaG1, dnaGR1, err, TRUE, chromLength, &a1, &a2, &x1, &x2, errCost, DA, errMax, 22, maxJump))
+	  if (alignExtendHit (dna, dnaG1, dnaGR1, err, TRUE, chromLength, &a1, &a2, &x1, &x2, errCost, DA, errMax, myMinAli, maxJump))
 	    {
 	      if (debug) fprintf (stderr, "Hit %ld\tr=%d\t%d\t%d\tc=%d\t%d\t%d\tAccepted\t%s, u=%u, nErr=%d, DA=%d\n"
 				  , ii, read, x1, x2, chrom, a1, a2
@@ -3608,7 +3644,7 @@ static void alignDoOnePair (const PP *pp, BB *bb
 {
   AC_HANDLE h = ac_new_handle () ;
   HIT *hit ;
-  int ii, iMax = arrayMax (hits) ;
+  long int ii, iMax = arrayMax (hits) ;
   int read1, read2 ;
   Array aaa = arrayHandleCreate (128, ALIGN, h) ;
   Array bestAp1 = arrayHandleCreate (8, int, h) ;
@@ -3874,6 +3910,7 @@ void saAlignDo (const PP *pp, BB *bb)
   bb->confirmedPolyAs = arrayHandleCreate (64000, POLYA, bb->h) ;
   bb->confirmedIntrons = arrayHandleCreate (64000, INTRON, bb->h) ;
   bb->doubleIntrons = arrayHandleCreate (64000, DOUBLEINTRON, bb->h) ;
+  bb->runStat.alignedLengthDistribution = arrayHandleCreate (bb->runStat.p.maxReadLength, long int, bb->h) ;
   /*
     bb->isAligned = bitSetHandleCreate (bb->nSeqs, bb->h) ;
   */
@@ -4068,7 +4105,6 @@ void saAlignDo (const PP *pp, BB *bb)
 	saSetGetAdaptors (1, &isRna, &adaptors, bb->run, &(bb->errCost), 0) ;
       else
 	saSetGetAdaptors (1, &isRna, 0, bb->run, &(bb->errCost), 0) ;
-
       if (! redo && bb->lane <= 1)
 	{
 	  int minAli = bb->nAli ? (bb->runStat.nBaseAligned1 + bb->runStat.nBaseAligned2) / (bb->nAli) : 0 ;

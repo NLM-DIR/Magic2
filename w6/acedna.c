@@ -2050,7 +2050,7 @@ static int oligoEntropy16 (unsigned const char *dna, int ln, int minEntropy)
 	  if (n >= 2) { nn++ ; bb[cc]++ ;}
 	}
       if (minEntropy && nn < minEntropy)
-	return FALSE ;
+	return 0 ;
     }
   /* lazy calculation of all the logs */
   if (nn < 128)

@@ -1246,6 +1246,52 @@ def _null_label(rep, i, j):
     return f"{lhs} = 0"
 
 
+def _nonzero_cubic_d_report(rep, d_lower, tr_Y, titles):
+    """Print every nonzero d_ABC of this module, one ordering per orbit.
+
+    d_ABC is graded symmetric, so a single ordering A <= B <= C (canonical
+    numbers Y,e,f,h,u,v,w,x) carries all the information; the other orderings
+    differ by the graded-symmetry sign.  Each line reads, e.g.
+
+        d_huv = 17 = 3/71 Tr(Y)
+
+    i.e. component, value in this module, and the coefficient of Tr(Y), which
+    is the fixed tensor c_ABC and does not depend on the module.  Zero-testing
+    goes through is_zero_scalar.  Data come from ``cubic_d``; nothing is
+    recomputed.  When Tr(Y) = 0 every d_ABC vanishes, and the fixed tensor
+    c_ABC (read off the anchor R(0,0)) is listed instead."""
+    nums = sorted(rep.numbers())
+
+    def lines(values, coef_of):
+        out = []
+        for ia, A in enumerate(nums):
+            for ib in range(ia, len(nums)):
+                B = nums[ib]
+                for C in nums[ib:]:
+                    v = values[(A, B, C)]
+                    if is_zero_scalar(v):
+                        continue
+                    out.append((f"d_{titles[A]}{titles[B]}{titles[C]}", v,
+                                coef_of(v)))
+        return out
+
+    print("Nonzero d_ABC of this module "
+          "(one ordering A<=B<=C each; d_ABC = c_ABC . Tr(Y)):")
+    if is_zero_scalar(tr_Y):
+        d_ref, trY_ref = cubic_d_reference()
+        print(f"  Tr(Y) = 0: every d_ABC vanishes in this module.")
+        print("  The fixed tensor c_ABC = d_ABC(R(0,0))/Tr(Y)_ref is nonzero for:")
+        for name, v, c in lines(d_ref, lambda v: simplify(v / trY_ref)):
+            print(f"    c_{name[2:]} = {c}")
+        print()
+        return
+    rows = lines(d_lower, lambda v: simplify(v / tr_Y))
+    for name, v, c in rows:
+        print(f"  {name} = {v} = {c} Tr(Y)")
+    print(f"  [{len(rows)} nonzero components with A<=B<=C; Tr(Y) = {tr_Y}]")
+    print()
+
+
 def _casimir_report(rep, chi, N, a, y):
     """Killing metric + quadratic/cubic Casimir constructors and their
     commutation checks. Only run when --casimirs is given."""
@@ -1385,6 +1431,7 @@ def _casimir_report(rep, chi, N, a, y):
             name = "".join(titles[i] for i in k)
             print(f"    d_{name}: got {got}, expected {expected}")
     print()
+    _nonzero_cubic_d_report(rep, d_lower, tr_Y, titles)
 
     # -- the FIXED cubic Casimir ---------------------------------------------
     print()

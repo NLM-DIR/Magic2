@@ -16,6 +16,9 @@
 /* #define ARRAY_CHECK  */
 
 #include "sa.h"
+static char hardestComplementBase[] =	
+ { 0, T_,A_,W_,C_,Y_,M_,H_,G_,K_,R_,D_,S_,B_,V_,N_,RS_,FS_ } ;
+
 
 /**************************************************************/
 /**************************************************************/
@@ -85,15 +88,15 @@ static int exonA1Order (const void *va, const void *vb)
 /**************************************************************/
 /**************************************************************/
 
-static void exportSmallGenesFasta (PP *pp)
+static void exportSmallGenesFasta (PP *pp, int lastChrom)
 {
   AC_HANDLE h = ac_new_handle () ;
-  DICT *dict = pp->smallGenesDict ;
-  int ii, iMax = dictMax (dict) ;
+  DICT *dict = pp->bbG.dict ;
+  int ii, iMax = arrayMax (pp->smallGenes) ;
   Array myDna = arrayCreate (1024, unsigned char) ;
   ACEOUT ao = aceOutCreate (pp->indexName, "/smallGenes.fasta", TRUE, h) ;
   
-  for (ii = 1 ; ii <= iMax ; ii++)
+  for (ii = 0 ; ii < iMax ; ii++)
     {
       GBX *up = arrayp (pp->smallGenes, ii, GBX) ;
       int nn = up->a2 - up->a1 + 1 ;
@@ -115,9 +118,9 @@ static void exportSmallGenesFasta (PP *pp)
 	    {
 	      cp = arrp (dna, up->a2 - 1, unsigned char) ;
 	      for (int j = 0 ; j < nn ; j++)
-		arr (myDna, j, unsigned char) = dnaDecodeChar[(int)hardComplementBase[(int)cp[-j]]] ;
+		arr (myDna, j, unsigned char) = dnaDecodeChar[(int)hardestComplementBase[(int)cp[-j]]] ;
 	    }
-	  aceOutf (ao, ">%s\n%s\n", dictName (dict, ii), arrp (myDna, 0, unsigned char)) ;
+	  aceOutf (ao, ">%s\n%s\n", dictName (dict, up->chrom), arrp (myDna, 0, unsigned char)) ;
 	}
     }
   ac_free (h) ;
@@ -486,7 +489,7 @@ long int saGffParser (PP *pp, TC *tc)
   DICT *geneDict = pp->geneDict ;
   DICT *mrnaDict = pp->mrnaDict ;
   Array smallGenes = 0 ;
-  Array longRnas = 0 ;
+  //  Array longRnas = 0 ;
   Array geneExons = 0 ;
   Array geneBoxes = 0 ;
   Array geneBoxes2 = 0 ;
@@ -494,6 +497,7 @@ long int saGffParser (PP *pp, TC *tc)
   KEYSET borders = 0 ;
   char strand = 0 ;
   char *requested_method = 0 ;
+  DICT *badChromDict = dictHandleCreate (256, h) ;
   // int chromA = 0, chromLength = 0 ;
   
   /* debug introns creation
@@ -515,7 +519,7 @@ long int saGffParser (PP *pp, TC *tc)
 
   smallGenes = pp->smallGenes = arrayHandleCreate (100000, GBX, pp->h) ;
   pp->smallGenesDict = dictHandleCreate (1 << 15, pp->h) ;
-  longRnas = pp->longRnas = arrayHandleCreate (100000, GBX, pp->h) ;
+  // longRnas = pp->longRnas = arrayHandleCreate (100000, GBX, pp->h) ;
   pp->longRnasDict = dictHandleCreate (1 << 15, pp->h) ;
   if (1)
     {
@@ -546,19 +550,21 @@ long int saGffParser (PP *pp, TC *tc)
   if (isIntrons)
     return saIntronParser (pp, tc) ;
   
-
+  int lastChrom = dictMax (bbG->dict) ;
   nnI = bigArrayMax (pp->knownIntrons) ;
     
   aceInSpecial (ai, "\n") ;
   while (aceInCard (ai))
     {
       int type ;
+      char myType[64] ;
       char *cp = aceInWord (ai) ;
       line++ ;
       if (! cp || *cp == '#' || *cp == '%' || *cp == '/')
 	continue ;
       chrom = 0 ; a1 = a2 = 0 ;
-
+      gene = mrna = 0 ;
+      
       /* debug introns creation
        *      dictAdd (bbG->dict, hprintf (h, "G.%s", cp), &chrom) ;
        */
@@ -566,12 +572,16 @@ long int saGffParser (PP *pp, TC *tc)
 	  ! dictFind (bbG->dict, hprintf (h, "M.%s", cp), &chrom) &&
 	  ! dictFind (bbG->dict, hprintf (h, "C.%s", cp), &chrom)
 	  )
-	messcrash ("\nUnknown chromosome name ###%s###, not matching the G/M/C targets, at line %d of file %s\n"
-		   , cp
-		   , line
-		   , aceInFileName (ai)
-		   ) ;
-
+	{
+	  if (dictAdd (badChromDict, cp, 0))
+	    fprintf (stderr, "Unknown chromosome name ###%s###, not matching the G/M/C targets, at line %d of file %s\n"
+		       , cp
+		       , line
+		       , aceInFileName (ai)
+		       ) ;
+	  continue ;
+	}
+	    
 
       aceInStep (ai, '\t') ;
       cp = aceInWord (ai) ;  /* method, drop it */
@@ -583,6 +593,7 @@ long int saGffParser (PP *pp, TC *tc)
       if (! strcasecmp (cp, "exon")) type = 1 ;
       if (! strcasecmp (cp, "CDS")) type = 2 ;
 
+      if (isGtf && ! strcasecmp (cp, "gene")) type = 30 ;
       if (! strcasecmp (cp, "miRNA")) type = 3 ;
       if (! strcasecmp (cp, "scaRNA")) type = 3 ;
       if (! strcasecmp (cp, "smallRNA")) type = 3 ;
@@ -590,7 +601,7 @@ long int saGffParser (PP *pp, TC *tc)
       if (! strcasecmp (cp, "snRNA")) type = 3 ;
       if (! strcasecmp (cp, "snoRNA")) type = 3 ;
       if (! strcasecmp (cp, "tRNA")) type = 3 ;
-      
+      snprintf (myType, 64, "%s", cp) ;
       if (! type) continue ;
   
 
@@ -625,7 +636,7 @@ long int saGffParser (PP *pp, TC *tc)
       if (! cp)
 	continue ;
       mrna = 0 ;
-      if (type >= 1 && isGff) /* identify the transcript */
+      if (0 && type >= 1 && isGff) /* identify the transcript */
 	{ /* expect : transcript_id "NM_001364814.1"; */
 	  char *cq = strstr (cp, "transcript_id") ;
 	  if (cq)
@@ -639,9 +650,86 @@ long int saGffParser (PP *pp, TC *tc)
 	      ac_free (h1) ;
 	    }
 	}
-      if (type >= 1 && isGtf) /* identify the transcript */
+
+      if (isGtf && (type == 1 || type == 2))
+	{
+	  char *cq = strstr (cp, "gene_id") ;
+	  if (cq)
+	    {
+	      AC_HANDLE h1 = ac_new_handle () ;
+	      ACEIN aj = aceInCreateFromText (cq + 8, 0, h1) ;
+	      aceInCard (aj) ;
+	      char *cr = aceInWord (aj) ;
+	      if (cr)
+		{
+		  dictAdd (geneDict, cr, &gene) ;
+		}
+	      ac_free (h1) ;
+	    }
+	  cq = strstr (cp, "transcript_id") ;
+	  if (cq)
+	    {
+	      AC_HANDLE h1 = ac_new_handle () ;
+	      ACEIN aj = aceInCreateFromText (cq + 8, 0, h1) ;
+	      aceInCard (aj) ;
+	      char *cr = aceInWord (aj) ;
+	      if (cr)
+		{
+		  dictAdd (mrnaDict, cr, &mrna) ;
+		}
+	      ac_free (h1) ;
+	    }
+	}
+      if (type ==30 && (isGtf)) /* gene_biotype "miRNA" */
 	{ 
-	  char *cq = strstr (cp, "ID=") ;
+	  char *cq = strstr (cp, "gene_biotype") ;
+	  if (cq)
+	    {
+	      AC_HANDLE h1 = ac_new_handle () ;
+	      ACEIN aj = aceInCreateFromText (cq + 13, 0, h1) ;
+	      aceInCard (aj) ;
+	      char *cr = aceInWord (aj) ;
+	      if (cr && strstr (cr, "RNA") &&
+		  strstr ("miRNA,piRNA,rRNA,snRNA,snpRNA,tRNA", cr)
+		  )
+	      {
+		type = 3 ;
+		snprintf (myType, 64, "%s", cr) ;
+		/* i excluded lincRNA  antisense_RNA*/
+	      }
+	      ac_free (h1) ;
+	    }
+	  if (type == 30) continue ;
+	  cq = strstr (cp, "gene_name") ;
+	  if (cq)
+	    {
+	      AC_HANDLE h1 = ac_new_handle () ;
+	      ACEIN aj = aceInCreateFromText (cq + 10, 0, h1) ;
+	      aceInCard (aj) ;
+	      char *cr = aceInWord (aj) ;
+	      if (cr)
+		{
+		  dictAdd (geneDict, cr, &gene) ;
+		}
+	      ac_free (h1) ;
+	    }
+	  cq = strstr (cp, "gene_id") ;
+	  if (cq)
+	    {
+	      AC_HANDLE h1 = ac_new_handle () ;
+	      ACEIN aj = aceInCreateFromText (cq + 8, 0, h1) ;
+	      aceInCard (aj) ;
+	      char *cr = aceInWord (aj) ;
+	      if (cr)
+		{
+		  dictAdd (mrnaDict, cr, &mrna) ;
+		}
+	      ac_free (h1) ;
+	    }
+	}
+      if ((type == 1 || type == 2) && (isGff)) /* identify the transcript */
+	{ 
+	  char *cq = strstr (cp, "transcript_id=") ;
 	  if (cq)
 	    {
 	      AC_HANDLE h1 = ac_new_handle () ;
@@ -653,23 +741,8 @@ long int saGffParser (PP *pp, TC *tc)
 	      ac_free (h1) ;
 	    }
 	}
-      gene = 0 ;
-      if (type >= 1 && isGff) /* identify the gene */
-	{ /* expect : transcript_id "NM_001364814.1"; */
-	  char *cq = strstr (cp, "gene_id") ;
-	  if (cq)
-	    {
-	      AC_HANDLE h1 = ac_new_handle () ;
-	      ACEIN aj = aceInCreateFromText (cq + 7, 0, h1) ;
-	      aceInCard (aj) ;
-	      char *cr = aceInWord (aj) ;
-	      if (cr)
-		dictAdd (geneDict, cr, &gene) ;
-	      ac_free (h1) ;
-	    }
-	}
-      if (type >= 1 && isGtf) /* identify the gene */
-	{ /* expect "ID=rna-MIR6859-1;Parent=rna-NR_106918.1;Dbxref=GeneID:102466751,miRBase:MIMAT0027619,HGNC:HGNC:50039,miRBase:MI0022705;gbkey=ncRNA;gene=MIR6859-1;product=hsa-miR-6859-3p" */
+      if ((type == 1 || type == 2) && (isGff)) /* identify the gene */
+	{ 
 	  char *cq = strstr (cp, "gene=") ;
 	  if (cq)
 	    {
@@ -683,22 +756,56 @@ long int saGffParser (PP *pp, TC *tc)
 	    }
 	}
 
+      if ((type == 1 || type == 2) && (isGtf)) /* identify the gene */
+	{ /* expect : transcript_id "NM_001364814.1"; */
+	  char *cq = strstr (cp, "gene_id") ;
+	  if (cq)
+	    {
+	      AC_HANDLE h1 = ac_new_handle () ;
+	      ACEIN aj = aceInCreateFromText (cq + 7, 0, h1) ;
+	      aceInCard (aj) ;
+	      char *cr = aceInWord (aj) ;
+	      if (cr)
+		dictAdd (geneDict, cr, &gene) ;
+	      ac_free (h1) ;
+	    }
+	}
+
       if (type == 3)
 	{ /* register the small exons */
 	  if (gene && mrna)
 	    {
-	      int small = 0 ;
-	      char *cp = hprintf (h, "%s|GENE|%s", dictName(mrnaDict, mrna), dictName(geneDict, gene)) ;
-	      dictAdd (pp->smallGenesDict, cp, &small) ;
+	      int small = 0 ;     /* s. for small genes */
+	      char *cp = hprintf (h, "s.%s|%s|%s", dictName(mrnaDict, mrna), myType, dictName(geneDict, gene)) ;
+	      dictAdd (bbG->dict, cp, &small) ;
+	      int da = a2 - a1 ; da = da > 0 ? da  : -da ;
+	      Array smallDna = arrayHandleCreate (da+1, unsigned char, bbG->h) ;
+	      array (smallDna, da, unsigned char) = 0 ; // make room
+	      arrayMax (smallDna) = da ;
+	      Array gDna = array (pp->bbG.dnas, chrom, Array) ;
+	      if (a1 < a2)
+		memcpy (arrp (smallDna, 0, unsigned char), arrp (gDna, a1-1, unsigned char), da) ;
+	      else
+		memcpy (arrp(smallDna, 0, unsigned char), arrp (gDna, a2-1, unsigned char), da) ;
+	      Array smallDnaR = arrayHandleCopy (smallDna, bbG->h) ;
+	      reverseComplement (smallDnaR) ;
+	      if (a1 < a2)
+		{
+		  array (pp->bbG.dnas, small, Array) = smallDna ;
+		}
+	      else
+		{
+		  array (pp->bbG.dnas, small, Array) = smallDnaR ;
+		}
 	      GBX *up = arrayp (smallGenes, nnSE++, GBX) ;
 	      up->gene = small ;
-	      up->strand = strand ;
+	      up->strand = 0 ;
 	      up->flag = 2 ;   /* exon : CDS | UTR, not yet determined */
-	      up->chrom = chrom ;
-	      up->a1 = a1 ;
-	      up->a2 = a2 ;
-	      continue ;
+	      up->chrom = small ;
+	      up->a1 = 1 ;
+	      up->a2 = da ;
 	    }
+	  continue ;
 	}
       
       if (type == 1 && gene) 
@@ -868,7 +975,7 @@ long int saGffParser (PP *pp, TC *tc)
     }
 
   if (nnSE > 64)
-    exportSmallGenesFasta (pp) ; // create pp->indexName/smallGenes.fasta.fz
+    exportSmallGenesFasta (pp, lastChrom) ; // create pp->indexName/smallGenes.fasta.fz
   if (nnLR > 8)
     exportLongRnasFasta (pp) ; // create pp->indexName/smallGenes.fasta.fz
 
@@ -891,6 +998,7 @@ long int saIntronParser (PP *pp, TC *tc)
   int line = 0 ;
   const int twoMb = (0x1 << 21) ;
   GBX *up ;
+  DICT *badChromDict = dictHandleCreate (256, h) ;
   
   if (pp->seedLength < 16)
     messcrash ("\nSorry, to study the introns defined in file %s,\n the seed length must be at least 16, not %d\n"
@@ -913,11 +1021,16 @@ long int saIntronParser (PP *pp, TC *tc)
       if (! dictFind (bbG->dict, hprintf (h, "G.%s", cp), &chrom) &&
 	  ! dictFind (bbG->dict, hprintf (h, "M.%s", cp), &chrom) &&
 	  ! dictFind (bbG->dict, hprintf (h, "C.%s", cp), &chrom))
-	messcrash ("\nUnknown chromosome name %s, not matching the G targets, at line %d of file %s\n"
-		   , cp
-		   , line
-		   , tc->fileName
-		   ) ;
+	{
+	  if (dictAdd (badChromDict, cp, 0))
+	    fprintf (stderr, "Unknown chromosome name ###%s###, not matching the G/M/C targets, at line %d of file %s\n"
+		       , cp
+		       , line
+		       , aceInFileName (ai)
+		       ) ;
+	  continue ;
+	}
+      
 
       aceInStep (ai, '\t') ;
       aceInInt (ai, &a1) ;

@@ -1874,7 +1874,7 @@ static void qcPairPercent  (QC *qc, RC *rc)
 
 /*************************************************************************************/
 /* template for a future chapter */
-static void qcInsertSize (QC *qc, RC *rc)
+static void qcInsertSize (QC *qc, RC *rc, BOOL isAli)
 {
   AC_HANDLE h = ac_new_handle () ;
   TT *ti, tts[] = {
@@ -1891,8 +1891,11 @@ static void qcInsertSize (QC *qc, RC *rc)
   }; 
 
   const char *caption =
-    "Insert size distribution measured from paired alignments, or read lengths in single end protocols"
+    isAli ? 
+    "Aligned read lengths in single end protocols" :
+    "Insert size distribution measured from paired alignments"
     ;
+
   if (rc == (void *) 1)
     return  qcChapterCaption (qc, tts, caption) ;
   
@@ -1910,9 +1913,14 @@ static void qcInsertSize (QC *qc, RC *rc)
 	{
 	  if (ac_tag_int (rc->ali, "Fragment_length_average", 0))
 	    qcShowTag (qc, rc, ti) ;
-	  else if (ac_has_tag (rc->ali, "Length_distribution_1_5_50_95_99_mode_av"))
+	  else if (
+		   (! isAli && ac_has_tag (rc->ali, "Length_distribution_1_5_50_95_99_mode_av")) ||
+		   (isAli && ac_has_tag (rc->ali, "Aligned_length_distribution_1_5_50_95_99_mode_av"))
+		   )
 	    {
-	      AC_TABLE tt = ac_tag_table (rc->ali, "Length_distribution_1_5_50_95_99_mode_av", h) ;
+	      AC_TABLE tt = isAli ?
+		ac_tag_table (rc->ali, "Length_distribution_1_5_50_95_99_mode_av", h) :
+		ac_tag_table (rc->ali, "Aligned_Length_distribution_1_5_50_95_99_mode_av", h) ;
 	      aceOutf (qc->ao, "\t%d", ac_table_int (tt, 0,0,0)) ;
 	      aceOutf (qc->ao, "\t%d", ac_table_int (tt, 0,1,0)) ;
 	      aceOutf (qc->ao, "\t%d", ac_table_int (tt, 0,5,0)) ;
@@ -1930,7 +1938,13 @@ static void qcInsertSize (QC *qc, RC *rc)
     }
    ac_free (h) ;
   return;
-}  /* qcInsertSize */
+}  /* qcInsertSizeDo */
+
+static void qcInsertSize (QC *qc, RC *rc)
+{
+  qcInsertSizeDo (qc, rc, FALSE) ;
+  qcInsertSizeDo (qc, rc, TRUE) ;
+} /* qcInsertSize */
 
 /*************************************************************************************/
 /* template for a future chapter */
@@ -6059,10 +6073,10 @@ static void qcMappingPerTargetType (QC *qc, RC *rc, int type)
 		    zhm = ac_table_float (tt, ir, col, 0) ;
 		  if (! strcasecmp (ccp, "C_chloro") || ! strcasecmp (ccp, "C"))
 		    zhc = ac_table_float (tt, ir, col, 0) ;
-		  if (! strcasecmp (ccp, "D_transposon") || ! strcasecmp (ccp, "S"))
+		  if (! strcasecmp (ccp, "D_transposon") || ! strcasecmp (ccp, "T"))
 		    zhT = ac_table_float (tt, ir, col, 0) ;
 
-		  if (! strcasecmp (ccp, "QT_smallRNA"))
+		  if (! strcasecmp (ccp, "QT_smallRNA") || ! strcasecmp (ccp, "S"))
 		    zhS = ac_table_float (tt, ir, col, 0) ;
 		  if (! strcasecmp (ccp + 3, qc->Etargets[0]))
 		    zhA = ac_table_float (tt, ir, col, 0) ;

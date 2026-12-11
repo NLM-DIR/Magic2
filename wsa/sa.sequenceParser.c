@@ -29,7 +29,7 @@
  * Set the individual dna array to point into the globalDna
  * Collect their coordinates 
  */
-void globalDnaCreate (BB *bb)
+void globalDnaCreateOld (BB *bb)
 {
   AC_HANDLE h = ac_new_handle () ;
   long int ln = 0 ;
@@ -57,11 +57,10 @@ void globalDnaCreate (BB *bb)
 	{
 	  bigArray (dnaCoords, 2*ii, unsigned int) = ln ;    /* off set of dna ii */
 	  n = arrayMax (dna) ;
-	  bigArray (dnaCoords, 2*ii + 1, unsigned int) = ln + n ;    /* off set of dna ii */
-	  ln += n + 16 ;            /* mininal 16 zeroes protection */
-	  n = n % 16 ;
-	  if (n)          /* align the data */
-	    ln += 16 - n ;
+	  ln += n + 31 ;            /* mininal 16 zeroes protection */
+	  ln -= (ln % 16) ;         /* align the data */
+	  bigArray (dnaCoords, 2*ii + 1, unsigned int) = ln ;    /* off set of dna ii */
+	  ln += n + 31 ;            /* mininal 16 zeroes protection */
 	}
     }
   bigArray (dnaCoords, 2 * ii, unsigned int) = ln ;    /* global end */
@@ -96,8 +95,90 @@ void globalDnaCreate (BB *bb)
     }
   ac_free (h) ;
   return ;
-} /* globalDnaCreate */
+} /* globalDnaCreateOld */
   
+/**************************************************************/
+/* create the GLOBAL DNA
+ * Copy all DNAS of the BB block in a single bigArray globalDna
+ * Set the individual dna array to point into the globalDna
+ * Collect their coordinates
+ *
+ * Layout (all offsets are long int, globalDna may exceed 4 Gb):
+ *   dnaCoords[2*ii]     = start of dna ii, always a multiple of 16
+ *   dnaCoords[2*ii + 1] = official end of dna ii (exclusive), so arrayMax = end - start
+ *   after the official end, at least 16 zeroes, then zeroes up to the next multiple of 16
+ *   which is the start of the next dna, so a 128 bit load starting on any valid base
+ *   stays inside the buffer and reads only zeroes beyond the end.
+ *   dnaCoords[2*iMax], dnaCoords[2*iMax + 1] = global end (== size of globalDna)
+ *
+ * globalDna is written to disk and memory mapped by later runs, so every byte
+ * of padding is explicitly set to zero.
+ */
+void globalDnaCreate (BB *bb)
+{
+  AC_HANDLE h = ac_new_handle () ;
+  long int ln = 0, start, end ;
+  int n, ii, iMax = arrayMax (bb->dnas) ;
+  unsigned char *cp, *cq ;
+  Array dna = 0 ;
+  BigArray dnaCoords = 0 ;
+
+  if (! bb->isGenome && (iMax & 0x1)) /* complete the last read pair with a zero */
+    {
+      array (bb->dnas, iMax, Array) = 0 ;
+      iMax++ ;
+    }
+
+  if (bb->isGenome)
+    dnaCoords = bb->dnaCoords = bigArrayHandleCreate (2 * (iMax + 1), long int, bb->h) ;
+  else
+    dnaCoords = bb->dnaCoords = bigArrayHandleCreate (2 * (iMax + 1), long int, h) ;
+
+  /* pass 1: compute the layout, this is the only place where offsets are computed */
+  for (ln = 0, ii = 1 ; ii < iMax ; ii++)
+    {
+      dna = array (bb->dnas, ii, Array) ;
+      if (dna)
+	{
+	  n = arrayMax (dna) ;
+	  bigArray (dnaCoords, 2*ii, long int) = ln ;          /* start, 16 aligned */
+	  bigArray (dnaCoords, 2*ii + 1, long int) = ln + n ;  /* official end, exclusive */
+	  ln = (ln + n + 31) & ~15L ;                          /* >= 16 zeroes, next start 16 aligned */
+	}
+    }
+  bigArray (dnaCoords, 2 * ii, long int) = ln ;            /* global end */
+  bigArray (dnaCoords, 2 * ii + 1, long int) = ln ;
+
+  /* pass 2: construct the global DNA, the blocks tile [0, ln) exactly */
+  if (!ln) messcrash ("Could not read any sequence in the fasta file") ;
+  bb->globalDna = bigArrayHandleCreate (ln, unsigned char, bb->h) ;
+  cp = bigArrayp (bb->globalDna, ln - 1, unsigned char) ;  /* make room */
+
+  for (ii = 1 ; ii < iMax ; ii++)
+    {
+      dna = array (bb->dnas, ii, Array) ;
+      if (dna)
+	{
+	  n = arrayMax (dna) ;
+	  start = bigArray (dnaCoords, 2*ii, long int) ;
+	  end = (start + n + 31) & ~15L ;                  /* same formula as pass 1: start of next block */
+
+	  cp = bigArrp (bb->globalDna, start, unsigned char) ;
+	  cq = arrp (dna, 0, unsigned char) ;
+	  memcpy (cp, cq, n) ;
+	  memset (cp + n, 0, end - start - n) ;            /* explicit zero padding */
+
+	  free (dna->base) ;
+	  dna->virtual = TRUE ; /* abuse, we should call virtualArrayCreate */
+	  arrayLock (dna) ;
+	  dna->base = (char *) cp ;
+	}
+    }
+
+  ac_free (h) ;
+  return ;
+} /* globalDnaCreate */
+
 /**************************************************************/
 
 static BOOL parseOneSequence (DnaFormat format, char *namBuf, ACEIN ai, Array dna, Array qual, int *linep)
@@ -523,6 +604,7 @@ static int fastaSequenceParser (const PP *pp, RC *rc, TC *tc, BB *bb, int isGeno
   unsigned char *buffer  = halloc (BMAX+1, h) ;
   unsigned char *buffer2 = halloc (BMAX+1, h) ;
   int pos = 0 ;
+  int nnn = 0 ;
   BOOL done = FALSE ;
   long int nBytes = 0 ;
   int nPuts = 0 ;
@@ -548,13 +630,34 @@ static int fastaSequenceParser (const PP *pp, RC *rc, TC *tc, BB *bb, int isGeno
 
       bytes += pos ;
       buffer[bytes] = 0 ;
-
+      nnn++ ;
       if (bytes < BMAX)
 	{
 	  done = TRUE ;
 	  if (! gzeof (file)) 
 	    messcrash ("Error %s in gzread %s", gzerror (file, & err), fileName1) ;                
         }
+      else if (format == FASTQ || format == FASTQ2)
+	{
+	  /* search for beginning of last probably partial sequence */
+	  cp = buffer + bytes - 1 ; /* last byte read */
+	  pos = 0 ;
+	  while (cp > buffer && *cp != '@')
+	    { pos++ ; cp-- ;}
+	  if (*cp == '>' && format == FASTQ2 && cp > buffer &&  ! strstr ((char *)cp, ".1\n"))
+	    {  /* cp is the second read of the pair, search for the previous read */
+	      cp-- ; pos++ ;
+	      while (cp > buffer && *cp != '@')
+		{ pos++ ; cp-- ;}
+	    }
+	  if (*cp != '@' || (cp > buffer && cp[-1] != '\n'))
+	    messcrash ("gzread found in block %d a read > BMAX=%d", nnn, BMAX) ;
+	  pos++ ;
+
+	  memcpy (buffer2, cp, pos) ; /* copy the remnant */
+	  bytes -= pos ;
+	  cp[0] = 0 ;
+	}
       else
 	{
 	  /* search for beginning of last probably partial sequence */
@@ -569,7 +672,7 @@ static int fastaSequenceParser (const PP *pp, RC *rc, TC *tc, BB *bb, int isGeno
 		{ pos++ ; cp-- ;}
 	    }
 	  if (*cp != '>' || (cp > buffer && cp[-1] != '\n'))
-	    messcrash ("gzread found a read > BMAX=%d", BMAX) ;
+	    messcrash ("gzread found in block %d a read > BMAX=%d", nnn, BMAX) ;
 	  pos++ ;
 
 	  memcpy (buffer2, cp, pos) ; /* copy the remnant */
@@ -590,7 +693,7 @@ static int fastaSequenceParser (const PP *pp, RC *rc, TC *tc, BB *bb, int isGeno
       bb->rc.pairedEnd = pairedEnd ;
       bb->rc.jump5r1 = rc ? rc->jump5r1 : 0 ;
       bb->rc.jump5r2 = rc ? rc->jump5r2 : 0 ;      
-
+      bb->lane = atomic_fetch_add_explicit (arrp (pp->runLanes, bb->run, atomic_int), 1, memory_order_relaxed) + 1 ;
       bb->run = rc ? rc->run : 0 ;
       bb->start = timeNow () ;
 

@@ -396,6 +396,24 @@ void saRunStatsCumulate (int run, PP *pp, BB *bb)
       for (int i = 0 ; i < arrayMax (vp->p.lengthDistribution) ; i++)
 	array (up->p.lengthDistribution, i , long int) += array (vp->p.lengthDistribution, i , long int) ;
     }
+  if (!up->p.clippedLengthDistribution)
+    {
+      up->p.clippedLengthDistribution = arrayHandleCopy (vp->p.clippedLengthDistribution, pp->h) ;
+    }
+  else
+    {
+      for (int i = 0 ; i < arrayMax (vp->p.clippedLengthDistribution) ; i++)
+	array (up->p.clippedLengthDistribution, i , long int) += array (vp->p.clippedLengthDistribution, i , long int) ;
+    }
+  if (!up->alignedLengthDistribution)
+    {
+      up->alignedLengthDistribution = arrayHandleCopy (vp->alignedLengthDistribution, pp->h) ;
+    }
+  else
+    {
+      for (int i = 0 ; i < arrayMax (vp->alignedLengthDistribution) ; i++)
+	array (up->alignedLengthDistribution, i , long int) += array (vp->alignedLengthDistribution, i , long int) ;
+    }
   if (!up->insertLengthDistribution)
     {
       up->insertLengthDistribution = arrayHandleCopy (vp->insertLengthDistribution, pp->h) ;
@@ -537,7 +555,7 @@ static BOOL readOneAdaptor (unsigned char adaptor[32], RunSTAT *up, BOOL isLeft,
     }
   adaptor[31] = 0 ;
   if (bestp) *bestp = best ;
-  if (nL < 20000)
+  if (good < 8 || nL < 20000)
     { memset (adaptor, 0, 30) ; good = 0 ; }
   return good >= 8 ? TRUE : FALSE ;
 }
@@ -709,7 +727,7 @@ void saRunStatExport (const PP *pp, int run, GeneCounts gcs)
 		   , up->p.nClippedBase1
 		   , up->p.nClippedBase2
 		   ) ;
-	  aceOutf (ao, "%s\tAligned_bases\tififift\t%ld\t%.3f\t%ld\t%.3f\t%ld\t%.3f\tof_raw_clipped_bases\n"
+	  aceOutf (ao, "%s\tAligned_bases\tififift\t%ld\t%.3f\t%ld\t%.3f\t%ld\t%.3f\tof_accepted_clipped_bases\n"
 		   , runNam
 		   , up->nBaseAligned1 + up->nBaseAligned2
 		   , 100.0*(up->nBaseAligned1 + up->nBaseAligned2)/(.0001 + up->p.nClippedBase1 + up->p.nClippedBase2)
@@ -902,6 +920,7 @@ void saRunStatExport (const PP *pp, int run, GeneCounts gcs)
 	      long int j = 0 ;
 	      int mode = 0 ;
 	      int i, iMax = arrayMax (up->p.lengthDistribution) ;
+	      memset (LD, 0, sizeof (LD)) ;
 	      if (iMax)
 		{
 		  long int *xp = arrp (up->p.lengthDistribution, 0, long int) ;
@@ -931,6 +950,91 @@ void saRunStatExport (const PP *pp, int run, GeneCounts gcs)
 		  aceOutf (ao, "\n") ;
 		}
 	    }
+	  if (up->p.clippedLengthDistribution)
+	    {
+	      long int j = 0 ;
+	      int mode = 0 ;
+	      int i, iMax = arrayMax (up->p.clippedLengthDistribution) ;
+
+	      if (iMax)
+		{
+		  char *fNamCL = hprintf (h, "%s%s.clippedLengthHistogram.tsf"
+					  , pp->outFileName
+					  , rNam
+					  ) ;
+		  ACEOUT aoCL = aceOutCreate (fNamCL, 0, 0,  h) ;
+		  aceOutDate (aoCL, "##", hprintf (h, "Read Length distribution after clipping the 3\' adaptors\n")) ;
+		  aceOutf (aoCL, "#run\tLength\tformat\tNumber of reads\n") ;
+		  long int *xp = arrp (up->p.clippedLengthDistribution, 0, long int) ;
+		  for (i = 0 ; i < iMax ; i++, xp++)
+		    aceOutf (aoCL, "%s\t%d\ti\t%u\n", runNam, i, *xp) ;
+		}
+
+	      memset (LD, 0, sizeof (LD)) ;
+	      if (iMax)
+		{
+		  long int *xp = arrp (up->p.clippedLengthDistribution, 0, long int) ;
+		  for (i = 0 ; i < iMax ; i++, xp++)
+		    {
+		      j += *xp ;
+		      LD[6] += i * (*xp) ;
+		      if (*xp > LD[5])
+			{ LD[5] = *xp ; mode = i ; }
+		    }
+		  LD[5] = mode ;
+		  LD[6] = j ? LD[6]/j : 0 ; /* average */
+		  /* construct the cumulated distrib */  
+		  xp = arrp (up->p.clippedLengthDistribution, 0, long int) ;
+		  for (xp++, i = 1 ; i < iMax ; i++, xp++)
+		    {
+		      xp[0] += xp[-1] ;
+		      if (! LD[0] && *xp >= j/100) LD[0] = i ;
+		      if (! LD[1] && *xp >= 5*j/100) LD[1] = i ;
+		      if (! LD[2] && *xp >= 50*j/100) LD[2] = i ;
+		      if (! LD[3] && *xp >= 95*j/100) LD[3] = i ;
+		      if (! LD[4] && *xp >= 99*j/100) LD[4] = i ;
+		    }
+		  aceOutf (ao, "%s\tClipped_length_distribution_1_5_50_95_99_mode_av\tiiiiiii", runNam) ;
+		  for (i=0;i<7;i++)
+		    aceOutf (ao, "\t%ld", LD[i]) ;
+		  aceOutf (ao, "\n") ;
+		}
+	    }
+	  if (up->alignedLengthDistribution)
+	    {
+	      long int j = 0 ;
+	      int mode = 0 ;
+	      int i, iMax = arrayMax (up->alignedLengthDistribution) ;
+	      memset (LD, 0, sizeof (LD)) ;
+	      if (iMax)
+		{
+		  long int *xp = arrp (up->alignedLengthDistribution, 0, long int) ;
+		  for (i = 0 ; i < iMax ; i++, xp++)
+		    {
+		      j += *xp ;
+		      LD[6] += i * (*xp) ;
+		      if (*xp > LD[5])
+			{ LD[5] = *xp ; mode = i ; }
+		    }
+		  LD[5] = mode ;
+		  LD[6] = j ? LD[6]/j : 0 ; /* average */
+		  /* construct the cumulated distrib */  
+		  xp = arrp (up->alignedLengthDistribution, 0, long int) ;
+		  for (xp++, i = 1 ; i < iMax ; i++, xp++)
+		    {
+		      xp[0] += xp[-1] ;
+		      if (! LD[0] && *xp >= j/100) LD[0] = i ;
+		      if (! LD[1] && *xp >= 5*j/100) LD[1] = i ;
+		      if (! LD[2] && *xp >= 50*j/100) LD[2] = i ;
+		      if (! LD[3] && *xp >= 95*j/100) LD[3] = i ;
+		      if (! LD[4] && *xp >= 99*j/100) LD[4] = i ;
+		    }
+		  aceOutf (ao, "%s\tAligned_length_distribution_1_5_50_95_99_mode_av\tiiiiiii", runNam) ;
+		  for (i=0;i<7;i++)
+		    aceOutf (ao, "\t%ld", LD[i]) ;
+		  aceOutf (ao, "\n") ;
+		}
+	    }
 
 	  if (up->insertLengthDistribution && arrayMax (up->insertLengthDistribution))
 	    {
@@ -950,7 +1054,7 @@ void saRunStatExport (const PP *pp, int run, GeneCounts gcs)
 	      LD[5] = mode ;
 	      LD[6] = j ? LD[6]/j : 0 ; /* average */
 	      /* construct the cumulated distrib */
-	      xp = arrp (up->p.lengthDistribution, 0, long int) ;
+	      xp = arrp (up->insertLengthDistribution, 0, long int) ;
 	      for (i = 1 ; i < iMax ; i++, xp++)
 		{
 		  xp[0] += xp[-1] ;

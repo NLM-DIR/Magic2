@@ -26,6 +26,40 @@
 #endif
 
 /**************************************************************/
+/* there are just 400 miRNAs so we search them via a hash table */
+
+static void saTargetParseMatureMiRNA (PP *pp)
+{
+#ifdef JUNK  
+  AC_HANDLE h = ac_new_handle () ;
+  char *fNam = hprintf (h, "%s/miRNA.mature.fasta", pp->indexName) ;
+  char *cr = filName (fNam, 0, "r") ;
+  if (cr)
+    {
+      ACEIN ai= aceInCeate (cr, 0, h) ;
+      pp->matureNamDict = dictHandleCreate (1024, pp->h) ;
+      pp->matureSeqDict = dictHandleCreate (1024, pp->h) ;
+
+      while (aceInCard (ai))
+	{
+	  char *cp = aceInWord (ai) ;
+	  int nam = 0, seq = 0 ;
+	  if (*cp == '>')
+	    {
+	      dictAdd (pp->matureNameDict, cp, &nam) ;
+	      if (aceInCard (ai))
+		{
+		  cp = aceInWord (ai) ;
+		  dictAdd (pp->matureSeqDict, cp, &seq) ;
+		  array (pp->matureSeq2Nam, seq, int) = nam ;
+		}
+	    }
+	}
+    }
+  ac_free (h) ;
+#endif
+} /* saTargetParseMatureMiRNA */
+
 /*************************************************************************************/
 /* check the existence of the target files
  * identify their absolute file names
@@ -37,7 +71,8 @@ Array saTargetParseConfig (PP *pp)
   Array tcs = arrayHandleCreate (64, TC, pp->h) ;
   TC *tc = 0 ;
   int nn = 0 ;
-  
+
+  saTargetParseMatureMiRNA (pp) ;
   if (pp->tFileName)
     {
       char *cr ;
@@ -76,7 +111,7 @@ Array saTargetParseConfig (PP *pp)
 	  if (!cp || !*cp || *cp == '#')
 	    continue ;
 	  cc = *cp ;
-	  if (!(cc >= 'A' && cc <= 'Z')) cc = 0 ;
+	  if (!(cc >= 'A' && cc <= 'Z')) cc = 0 ; /* class small 's' is reserved for internal  small genes */
 	  if (cp[1]) cc = 0 ;
 	  if (! cc)
 	    messcrash ("\n\nThe target class must be specified as a single character (A-Z), not %s,  at line %d of-T target config file %s\n Please try sortalign --help\n"
@@ -84,7 +119,6 @@ Array saTargetParseConfig (PP *pp)
 		       , line
 		       , tConfigFileName
 		       ) ;
-	  if (cc == 'I') cc = 'A' ;  /* back compatibility may 2026 to be removed later */
 	  if (tc && tc->targetClass && (tc->targetClass < 'A' || tc->targetClass > 'Z'))
 	    messcrash ("\n\nThe target class must be specified as a single upper-case character [A-Z], not %c,  at line %d of -T target config file %s\n Please try sortalign --help\n"
 		       , cc
@@ -236,10 +270,6 @@ static void storeTargetIndex (PP *pp, int tStep)
   BB *bbG = &(pp->bbG) ;
   const char *prefix = "" ;
 
-  if (pp->createSmallGenesIndex)
-    prefix = "smallGenes." ;
-  if (pp->createLongRnasIndex)
-    prefix = "longRnas." ;
   /* export the code words */
   for (int k = 0 ; k < NN ; k++)
     {
@@ -261,6 +291,11 @@ static void storeTargetIndex (PP *pp, int tStep)
 	  fNam = hprintf (h, "%s/%scwsP.%d", pp->indexName, prefix, k) ;
 	  bigArrayMapWrite (bbG->cwsP[k], fNam) ;
 	}
+    }
+  if (bbG->cwsSmallGenes)
+    {
+      fNam = hprintf (h, "%s/%scwsSmallGenes", pp->indexName, prefix) ;
+      bigArrayMapWrite (bbG->cwsSmallGenes, fNam) ;
     }
   fprintf (stderr, "genomeCreateBinary exported %ld seed records\n", nn) ;
 
@@ -301,6 +336,9 @@ static BigArray GenomeAddSkips (const PP *pp, BigArray cws, BB *bb, int kk)
   CW *up, *vp, *wp, *upMax ;
   unsigned int wordMax = 0xffffffff ;
 
+#ifdef USE_TORCH
+  if (kk == -1) return ;
+#endif
   if (! maxRepeats)
     maxRepeats = (0x1 << 20) ; // 1 mega 
 
@@ -326,7 +364,7 @@ static BigArray GenomeAddSkips (const PP *pp, BigArray cws, BB *bb, int kk)
       memset (ks, 0, sizeof(ks)) ;
       for (i = 0 ; i < iMax ; up++, i++)
 	{
-	  /* int tc = *dictName(pp->bbG.dict,up->nam >> 1) ; */
+	  /* int tc = *dictName(pp->bbG.dict,up->nam >> 2) ; */
 	  int m, n = 0, nI = 0, nR = 0, nG = 0, nB = 0 ;
 	  wp = up ;
 	  while (wp < upMax && wp->seed == up->seed)
@@ -335,7 +373,7 @@ static BigArray GenomeAddSkips (const PP *pp, BigArray cws, BB *bb, int kk)
 	  
 	  for (wp = up, m = 0 ; m < n ; wp++, m++)
 	    {
-	      int tc = *dictName(pp->bbG.dict,wp->nam >> 1) ;
+	      int tc = *dictName(pp->bbG.dict,wp->nam >> 2) ;
 	      switch ((int)bonus[(int)tc])
 		{
 		case 0: /*  Genome */
@@ -354,7 +392,7 @@ static BigArray GenomeAddSkips (const PP *pp, BigArray cws, BB *bb, int kk)
 	  for (wp = up, m = 0 ; m < n ; wp++, m++)
 	    {
 	      BOOL ok = TRUE ;
-	      int tc = *dictName(pp->bbG.dict,wp->nam >> 1) ;
+	      int tc = *dictName(pp->bbG.dict,wp->nam >> 2) ;
 	      
 	      switch ((int)bonus[(int)tc])
 		{
@@ -565,6 +603,7 @@ static long int saTargetIndexCreateDo (PP *pp)
   AC_HANDLE h = ac_new_handle () ;
   Array tArray = pp->tArray ;
   BigArray cwsN[pp->nIndex] ;
+  BigArray cwsSmallGenes ;
   int nMax = arrayMax (tArray) ;
   TC *tc = 0 ;
   char tBuf[25] ;
@@ -630,16 +669,25 @@ static long int saTargetIndexCreateDo (PP *pp)
 	  fprintf (stderr, "=== Allocated %d Mb, max %d Mb\n", mem, mx) ;
 	}
     }
+  bbG->lastBigSeq = arrayMax (bbG->dnas) ;
+  /* parse the annotations, this will create the smallGenes targets */
+  for (int nn = 0 ; nn < nMax ; nn++)
+    {
+      tc = arrayp (tArray, nn, TC) ;
+
+      if (tc->targetClass == 'A')
+	{
+	  if (tc->format == INTRONS)
+	    saIntronParser (pp, tc) ;
+	  if (tc->format == GFF)
+	    saGffParser (pp, tc) ;
+	}
+    }
 
   /* export the target lengths */
   ACEOUT aoChromLengths = 0 ;
 
-  if (pp->createSmallGenesIndex)
-    aoChromLengths = aceOutCreate (pp->indexName, "/smallGenesSizes.txt", FALSE, pp->h) ;
-  if (pp->createLongRnasIndex)
-    aoChromLengths = aceOutCreate (pp->indexName, "/longRnasSizes.txt", FALSE, pp->h) ;
-  else
-    aoChromLengths = aceOutCreate (pp->indexName, "/targetSizes.txt", FALSE, pp->h) ;
+  aoChromLengths = aceOutCreate (pp->indexName, "/targetSizes.txt", FALSE, pp->h) ;
   for (int ii = 1 ; ii <= dictMax (bbG->dict) ; ii++)
     {
       const char *nam = dictName (bbG->dict, ii) ;
@@ -662,27 +710,14 @@ static long int saTargetIndexCreateDo (PP *pp)
   for (int ii = 1 ; ii <= iMax ; ii++)
     {
       Array dnaR = arrayHandleCreate (8, unsigned char, bbG->h) ;
-      unsigned int x1 = bigArr (bbG->dnaCoords, 2*ii, unsigned int) ;      /* offset of this DNA */
-      unsigned int x2 = bigArr (bbG->dnaCoords, 2*ii + 1, unsigned int) ;
+      long int x1 = bigArr (bbG->dnaCoords, 2*ii, long int) ;      /* offset of this DNA */
+      long int x2 = bigArr (bbG->dnaCoords, 2*ii + 1, long int) ;
       free (dnaR->base) ;
       arrayLock (dnaR) ;
       dnaR->base = (char *) cp0 + x1 ;
       dnaR->max = dnaR->dim = x2 - x1 ;
       reverseComplement (dnaR)  ;             /* complement in place */
       array (bbG->dnasR, ii, Array) = dnaR ;
-    }
-
-  for (int nn = 0 ; nn < nMax ; nn++)
-    {
-      tc = arrayp (tArray, nn, TC) ;
-
-      if (tc->targetClass == 'A')
-	{
-	  if (tc->format == INTRONS)
-	    saIntronParser (pp, tc) ;
-	  if (tc->format == GFF)
-	    saGffParser (pp, tc) ;
-	}
     }
   
   for (int nn = 0 ; nn < nMax ; nn++)
@@ -733,6 +768,12 @@ static long int saTargetIndexCreateDo (PP *pp)
   pp->nIndex = NN ;
   
   saCodeSequenceSeeds (pp, bbG, pp->tStep) ;
+  if (pp->smallGenes)
+    {
+      saCodeSmallGenesSeeds (pp, bbG) ;
+      cwsSmallGenes = bbG->cwsSmallGenes ;
+      bbG->cwsSmallGenes = 0 ;
+    }
   if (pp->knownIntrons)
     saCodeIntronSeeds (pp, bbG) ;
 
@@ -767,6 +808,11 @@ static long int saTargetIndexCreateDo (PP *pp)
       bbG->gpu += saSort (cwsN[k], 1) ;   /* unsigned cwOrder */
 #endif
     }
+#ifdef USE_TORCHzzzz
+#else
+  if (cwsSmallGenes)
+    bbG->gpu += saSort (cwsSmallGenes, 1) ;   /* unsigned cwOrder */
+#endif
 
   t2 = clock () ;
   saCpuStatRegister ("3.Sort seeds" , pp->agent, bbG->cpuStats, t1, t2, nn) ;
@@ -780,7 +826,7 @@ static long int saTargetIndexCreateDo (PP *pp)
   t1 = clock () ;
 
   printf ("%s : write the index to disk\n" , timeBufShowNow (tBuf)) ;
-  bbG->cwsN = halloc (NN * sizeof(BigArray), bbG->h) ;
+  bbG->cwsN = halloc ((NN+1) * sizeof(BigArray), bbG->h) ;
 #ifdef USE_TORCH
   bbG->cwsU = halloc (NN * sizeof(BigArray), bbG->h) ;
   bbG->cwsP = halloc (NN * sizeof(BigArray), bbG->h) ;
@@ -790,6 +836,9 @@ static long int saTargetIndexCreateDo (PP *pp)
       bbG->cwsN[kk] = GenomeAddSkips (pp, cwsN[kk], bbG, kk) ;
       bigArrayDestroy (cwsN[kk]) ; cwsN[kk] = 0 ;
     }
+  if (cwsSmallGenes)
+    bbG->cwsSmallGenes = GenomeAddSkips (pp, cwsSmallGenes, bbG, -1) ;
+  bigArrayDestroy (cwsSmallGenes) ;
 
   storeTargetIndex (pp, pp->tStep) ;
   
@@ -814,10 +863,12 @@ void saTargetIndexCreate (PP *pp)
   AC_HANDLE h = ac_new_handle () ;
   /* check that input files were provided */
 
+  system (hprintf (h, "rm -rf %s", pp->indexName)) ;
+  system (hprintf (h, "mkdir %s", pp->indexName)) ;
   pp->tMaxTargetRepeats = pp->maxTargetRepeats ;
   saTargetIndexCreateDo (pp) ;
 
-  if (! pp->createSmallGenesIndex && ! pp->createLongRnasIndex)
+  if (1)
     {
       pp->wiggle_step = 1 ;
       if (pp->bbG.length >
@@ -882,6 +933,11 @@ static long int genomeParseBinary (const PP *pp, BB *bbG)
       bbG->cwsN[k] = bigArrayMapRead (fNam, CW, READONLY, 0) ; /* memory map the seed index */
       nn += bigArrayMax (bbG->cwsN[k]) ;
     }
+  if (pp->tFileBinaryCwsSmallGenesName)
+    {
+      fNam = pp->tFileBinaryCwsSmallGenesName ;
+      bbG->cwsSmallGenes = bigArrayMapRead (fNam, CW, READONLY, 0) ; /* memory map the seed index */
+    }
 
 #ifdef USE_TORCH
  if (pp->gpu)
@@ -915,8 +971,6 @@ static long int genomeParseBinary (const PP *pp, BB *bbG)
   
 #endif
   
-
-  
   fNam = pp->tFileBinaryDnaName ;
   bbG->globalDna = bigArrayMapRead (fNam, unsigned char, READONLY, bbG->h) ; /* memory map the DNA */
 
@@ -924,7 +978,7 @@ static long int genomeParseBinary (const PP *pp, BB *bbG)
   bbG->globalDnaR = bigArrayMapRead (fNam, unsigned char, READONLY, bbG->h) ; /* memory map the reversed complemented DNA */
 
   fNam = pp->tFileBinaryCoordsName ;
-  bbG->dnaCoords = bigArrayMapRead (fNam, unsigned int, READONLY, bbG->h) ; /* memory map the shared coordinates of the individual chromosomes in the globalDna/globalDnaR arrays */
+  bbG->dnaCoords = bigArrayMapRead (fNam, long int, READONLY, bbG->h) ; /* memory map the shared coordinates of the individual chromosomes in the globalDna/globalDnaR arrays */
 
   /* seqids is a char array, we need to transfer it to a dict */
   saDictMapRead (dict, pp->tFileBinaryIdsName) ;
@@ -945,8 +999,8 @@ static long int genomeParseBinary (const PP *pp, BB *bbG)
   for (ii = 1 ; ii <= iMax ; ii++)
     {
       /* coords[iMax+1] is valid and initialised to bbG->length */
-      unsigned int x1 = bigArr (bbG->dnaCoords, 2*ii, unsigned int) ;
-      unsigned int x2 = bigArr (bbG->dnaCoords, 2*ii + 1, unsigned int) ;
+      long int x1 = bigArr (bbG->dnaCoords, 2*ii, long int) ;
+      long int x2 = bigArr (bbG->dnaCoords, 2*ii + 1, long int) ;
       Array dna = arrayHandleCreate (8, unsigned char, bbG->h) ;
       Array dnaR = arrayHandleCreate (8, unsigned char, bbG->h) ;
 

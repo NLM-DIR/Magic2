@@ -106,6 +106,8 @@ if ($species == worm) then
   set date=2024_03_21
   set ff='/home/mieg/ACEVIEWHELP/Worm_DATA/20230321_26255_RNAinSRA_Celegans_SraRunInfo.txt'
   set date=2024_10_01
+  set ff='/home/mieg/ACEVIEWHELP/Worm_DATA/20261208_7035_sinceNov1_2025_RNA_Celegans_SraRunInfo.txt'
+  set date=2024_10_01
 endif
 if ($species == mm) then
   set date=2016_11_04

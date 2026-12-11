@@ -30,7 +30,7 @@
 /* Examples:  sortalign -h */
 
 /* edit the version only if you edit the way the index is constructed */ 
-#define INDEXVERSION "2026_02_7"
+#define INDEXVERSION "2026_12_02"
 
 /***********************************************************************************/
 
@@ -103,6 +103,7 @@ typedef struct PSDstruct {
   long int nClippedBase1, nClippedBase2 ;
   long int nPairs, nReads ;
   Array lengthDistribution ;
+  Array clippedLengthDistribution ;
   int minReadLength, maxReadLength ;
   int minAli ;
   long int lowEntropy, tooShort ;
@@ -133,7 +134,6 @@ typedef struct runStatStruct {
   long int nReadsAlignedPerTargetClass[256] ;
   long int nBasesAlignedPerTargetClass[256] ;
   long int nPerfectReads ;
-  long int nPerfectReadsM ;
   long int nAlignments ;
   long int nClippedPolyA ;
   long int nClippedPolyT ;
@@ -151,6 +151,9 @@ typedef struct runStatStruct {
   long int wiggleLCumul ; /* in million bases */
   long int wiggleRCumul ; /* in million bases */
   Array insertLengthDistribution ;
+  Array alignedLengthDistribution ;
+  KEYSET smallGenesTCounts ;
+  KEYSET smallTypesCounts ;
   CST cst ;
   ADAPTORS adaptors ;
   long int nN, nErr, nMID ;
@@ -194,9 +197,11 @@ typedef struct bStruct {
   BigArray msps ;        /* BigArray of seedmatches */
   BigArray hits ;        /* BigArray of read<->genome hits */
   BigArray *cwsN ;       /* BigArray of codeWords */
+  BigArray cwsSmallGenes ;       /* BigArray of codeWords */
   BigArray *cwsU ;       /* BigArray of unique codeWords */
   BigArray *cwsP ;       /* BigArray of offsets of cwsU in cwsN */
   long unsigned nPairs ;
+  long unsigned int lastBigSeq ;  /* excludes smallGenes */
   long unsigned int nSeqs ;  /* number of sequences in bloc */
   long unsigned int length ; /* cumulated number of bases */
   long unsigned int nerr ;   /* cumulated number of errors */
@@ -227,6 +232,7 @@ typedef struct bStruct {
   BigArray intronHits ;
   BOOL isGenome ;
   BOOL isRunRepeated ;
+  BOOL lostReadNaming ;
   int isRna ; /* 2: user defined RNA, -2: user defined DNA, 1: autodefined RNA, -1 autodefined DNA */
 
   Array confirmedPolyAs ;
@@ -253,7 +259,6 @@ typedef struct pStruct {
   BOOL noJump ;
   BOOL full ;
   BOOL align ;
-  BOOL createSmallGenesIndex ;
   BOOL createLongRnasIndex ;
   BOOL justStats ;
   BOOL wiggle ;
@@ -272,6 +277,7 @@ typedef struct pStruct {
   const char *tFileName ;
   const char *tConfigFileName ;
   const char *tFileBinaryCwsName ;
+  const char *tFileBinaryCwsSmallGenesName ;
   const char *tFileBinaryCwsUName ;
   const char *tFileBinaryCwsPName ;
   const char *tFileBinaryDnaName ;
@@ -352,6 +358,7 @@ typedef struct pStruct {
   DICT *targetClassDict ;
   DICT *geneDict ;
   DICT *smallGenesDict ;
+  DICT *smallGenesTDict ;
   DICT *longRnasDict ;
   DICT *mrnaDict ;
   DICT *wiggleFileDict ;
@@ -608,7 +615,8 @@ void saDictMapWrite (DICT *dict, const char *fNam) ;
 
 /* sa.seeds.c */
 int saCodeIntronSeeds (PP *pp, BB *bbG) ;
-void saCodeSequenceSeeds (const PP *pp, BB *bb, int step) ;
+BOOL saCodeSequenceSeeds (const PP *pp, BB *bb, int step) ;
+void saCodeSmallGenesSeeds (const PP *pp, BB *bb) ;
   
 /* sa.sequenceParser.c */
 void saSequenceParse (const PP *pp, RC *rc) ;
