@@ -40,7 +40,8 @@ typedef struct sxStruct {
   DICT *dict ; 
   vTXT id, dna, qual, qual2 ; 
   Array tagArray, encodedDna ; 
-  const char *inFileName, *inFileName1, *inFileName2, *inIdFileName, *outFileName, *outIdFileName, 
+  char *outFileName ;
+  const char *inFileName, *inFileName1, *inFileName2, *inIdFileName, *outIdFileName, 
     *prefix, *selectFileName, *rejectFileName, *getList, *title, *runTitle, *gtfRemapPrefix ;
   const char *suffix1, *suffix2 ;
   const char *leftClipOn, *rightClipOn, *leftClipInPhase ;
@@ -5442,7 +5443,10 @@ int main (int argc, const char **argv)
   getCmdLineOption (&argc, argv, "-suffix1", &sx.suffix1) ;
   getCmdLineOption (&argc, argv, "-suffix2", &sx.suffix2) ;
   
-  getCmdLineOption (&argc, argv, "-o", &sx.outFileName) ;
+  const char *ccp2 = 0 ;
+  getCmdLineOption (&argc, argv, "-o", &ccp2) ;
+  if (ccp2) sx.outFileName = strnew (ccp2, 0) ;
+  
   if ( getCmdLineOption (&argc, argv, "-autotest", 0))
     autotest (argv[0]) ;
 

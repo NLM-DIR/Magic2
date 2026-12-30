@@ -70,6 +70,9 @@ typedef struct targetClassStruct {
   DnaFormat format ;
   const char *fileName ;
   Array cws ;
+  BOOL hasBonus ;    /* bonus=<int> is specified in column 3 of the tConfig file */
+  int bonus ;        /* class bonus, in units of errCost */
+  long int size ;    /* number of bases in this target file */
 } TC ;
 		  
 typedef struct runClassStruct {
@@ -379,8 +382,8 @@ typedef struct pStruct {
   BOOL exportSamSequence, exportSamQuality, qualityFactors ;
   BOOL strand, antiStrand ;
   BOOL isDna, isRna ;
-  int bonus[256] ;        /* class bonus, in units of errCost, set in saTargetClassInit */
-  BOOL smallClass[256] ;  /* TRUE if the class is small, set in saTargetClassInit */
+  int bonus[256] ;        /* class bonus, in units of errCost, chosen while creating the index, then read in IDX/tConfig */
+  BOOL smallClass[256] ;  /* TRUE if the class is small, only used while creating the index */
   DICT *runDict ;
   DICT *targetClassDict ;
   DICT *geneDict ;
@@ -639,7 +642,7 @@ int saSupportedIntrons (const PP *pp, int run) ;
 /* sa.targetIndex.c */
 Array saTargetParseConfig (PP *pp) ;
 void saTargetIndexCreate (PP *pp) ;
-void saTargetClassInit (PP *pp, const BB *bbG, BOOL show) ;
+void saTargetClassBonusRead (PP *pp) ;
 void saTargetIndexGenomeParser (const void *vp) ;
 void saDictMapRead (DICT *dict, const char *fNam) ;
 void saDictMapWrite (DICT *dict, const char *fNam) ;

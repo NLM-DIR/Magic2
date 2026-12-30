@@ -177,8 +177,46 @@ Array saTargetParseConfig (PP *pp)
 	      cq = strchr (cp, ',') ;
 	      if (cq)
 		*cq++ = 0 ;
+	      char dummy ;
 	      if (! strcasecmp (cp, "fasta")) tc->format = FASTA ;
+	      else if (! strncasecmp (cp, "bonus=", 6)) /* overrules the default bonus of the class */
+		{
+		  if (sscanf (cp + 6, "%d%c", &(tc->bonus), &dummy) != 1)
+		    messcrash ("\nBad option %s, expecting bonus=<int>, i.e. bonus=2 or bonus=-3\n at line %d of file -T %s\n"
+			       , cp
+			       , line
+			       , tConfigFileName
+			       ) ;
+		  if (cc == 'A')
+		    messcrash ("\nOption %s has no meaning for an annotation file\n at line %d of file -T %s\n"
+			       , cp
+			       , line
+			       , tConfigFileName
+			       ) ;
+		  tc->hasBonus = TRUE ;
+		  for (int ii = 0 ; ii < nn - 1 ; ii++)
+		    {
+		      TC *tc2 = arrp (tcs, ii, TC) ;
+		      if (tc2->targetClass == cc && tc2->hasBonus && tc2->bonus != tc->bonus)
+			messcrash ("\nThe bonus must be the same for all the files of class %c, found %d and %d\n at line %d of file -T %s\n"
+				   , cc
+				   , tc2->bonus, tc->bonus
+				   , line
+				   , tConfigFileName
+				   ) ;
+		    }
+		}
+	      else if (! strncasecmp (cp, "size=", 5)) /* exported by the index constructor which ignores this value */
+		sscanf (cp + 5, "%ld", &(tc->size)) ;
+	      else if (*cp)
+		fprintf (stderr, "Warning: unknown option %s ignored, at line %d of file %s\n"
+			 , cp
+			 , line
+			 , tConfigFileName
+			 ) ;
 	      cp = cq ;
+	      if (! cp || ! *cp) /* accept a space after the coma */
+		{ aceInStep (ai, '\t') ; cp = aceInWord (ai) ; }
 	    }
 	} 
       ac_free (h) ;
@@ -324,7 +362,9 @@ static void storeTargetIndex (PP *pp, int tStep)
 
 /**************************************************************/
 /* Automatic properties of the target classes, they only depend on the letter and on the cumulated length of the class
- * Called while creating the index and again before aligning, no parameter is needed.
+ * They are chosen once, while creating the index, and exported in column 3 of the file IDX/tConfig
+ *   the aligner reads them in saTargetClassBonusRead
+ * The user may overrule the bonus of a class by adding bonus=<int> in column 3 of the -T tConfig file
  *
  * A class is small if it does not exceed SMALLCLASSMAX = 8 Mb. The genome G is never small.
  *   A small class is a set of examplars: rRNA, repeats, spike-ins, micro-RNA...
@@ -338,8 +378,9 @@ static void storeTargetIndex (PP *pp, int tStep)
  *   a-z      :  1   short targets
  *   other    :  2   if the class is small, whatever the letter, otherwise 0
  */
-void saTargetClassInit (PP *pp, const BB *bbG, BOOL show)
+static void saTargetClassInit (PP *pp, const BB *bbG)
 {
+  Array tcs = pp->tArray ;
   long int ln[256] ;
   int nn[256] ;
 
@@ -353,8 +394,7 @@ void saTargetClassInit (PP *pp, const BB *bbG, BOOL show)
 	{ nn[tc]++ ; ln[tc] += arrayMax (dna) ; }
     }
 
-  if (show)
-    fprintf (stderr, "\n# Target class\tSequences\tBases\tSize\tBonus (x errCost)\n") ;
+  fprintf (stderr, "\n# Target class\tSequences\tBases\tSize\tBonus (x errCost)\tBonus chosen by\n") ;
   for (int tc = 0 ; tc < 256 ; tc++)
     {
       BOOL isSmall = (nn[tc] && tc != 'G' && ln[tc] <= SMALLCLASSMAX) ? TRUE : FALSE ;
@@ -380,10 +420,49 @@ void saTargetClassInit (PP *pp, const BB *bbG, BOOL show)
 	    pp->bonus[tc] = isSmall ? 2 : 0 ;
 	  break ;
 	}
-      if (show && nn[tc])
-	fprintf (stderr, "%c\t%d\t%ld\t%s\t%d\n", tc, nn[tc], ln[tc], isSmall ? "small" : "large", pp->bonus[tc]) ;
+
+      BOOL isUser = FALSE ;
+      for (int ii = 0 ; ii < arrayMax (tcs) ; ii++)
+	{ /* the user may overrule the default */
+	  TC *up = arrp (tcs, ii, TC) ;
+	  if (up->targetClass == tc && up->hasBonus)
+	    { pp->bonus[tc] = up->bonus ; isUser = TRUE ; }
+	}
+      if (nn[tc])
+	fprintf (stderr, "%c\t%d\t%ld\t%s\t%d\t%s\n"
+		 , tc, nn[tc], ln[tc], isSmall ? "small" : "large", pp->bonus[tc], isUser ? "user" : "default") ;
+    }
+
+  /* register the bonus of each file, to be exported in IDX/tConfig */
+  for (int ii = 0 ; ii < arrayMax (tcs) ; ii++)
+    {
+      TC *up = arrp (tcs, ii, TC) ;
+      if (up->targetClass != 'A')
+	{ up->bonus = pp->bonus[(int)up->targetClass] ; up->hasBonus = TRUE ; }
     }
 } /* saTargetClassInit */
+
+/**************************************************************/
+/* Called by the aligner: use the bonus chosen by the index constructor, as reported in column 3 of the file IDX/tConfig */
+void saTargetClassBonusRead (PP *pp)
+{
+  Array tcs = pp->tArray ;
+
+  memset (pp->bonus, 0, sizeof (pp->bonus)) ;
+  for (int ii = 0 ; ii < arrayMax (tcs) ; ii++)
+    {
+      TC *tc = arrp (tcs, ii, TC) ;
+      if (tc->targetClass == 'A')
+	continue ;
+      if (! tc->hasBonus)
+	messcrash ("\nMissing option bonus=<int> in column 3 of file %s/tConfig, for the target %c\t%s\n Please run again --createIndex\n"
+		   , pp->indexName
+		   , tc->targetClass
+		   , tc->fileName
+		   ) ;
+      pp->bonus[(int)tc->targetClass] = tc->bonus ;
+    }
+} /* saTargetClassBonusRead */
 
 /**************************************************************/
 /* Limit the number of copies of the repeated seeds, then add the skips
@@ -732,7 +811,14 @@ static long int saTargetIndexCreateDo (PP *pp)
       rc.fileName1 = tc->fileName ;
       rc.format = tc->format ;
       rc.run = nn + 1 ;
+      int ii0 = arrayMax (bbG->dnas) ;
       saParseTarget (pp, tc, bbG) ;
+      tc->size = 0 ;
+      for (int ii = ii0 ; ii < arrayMax (bbG->dnas) ; ii++)
+	{
+	  Array dna = arr (bbG->dnas, ii, Array) ;
+	  tc->size += dna ? arrayMax (dna) : 0 ;
+	}
       if (0)
 	{
 	  int mem = 0, mx = 0 ; /* megaBytes */
@@ -754,7 +840,7 @@ static long int saTargetIndexCreateDo (PP *pp)
       pp->tStep = (ln < 1<<20) ? 2 : 4 ;
     }
   /* automatic properties of the target classes */
-  saTargetClassInit (pp, bbG, TRUE) ;
+  saTargetClassInit (pp, bbG) ;
 
   /* parse the annotations */
   for (int nn = 0 ; nn < nMax ; nn++)
@@ -954,7 +1040,9 @@ static char *absoluteFileName (const char *fNam, AC_HANDLE h)
 /* copy in the index directory the config file used to create the index
  * comments and options are preserved
  * the target file names are replaced by their absolute names
- * so the index can be used from any directory
+ *   so the index can be used from any directory
+ * the size of each target and the bonus of its class are added in column 3
+ *   so the aligner uses the bonus chosen by the index constructor
  */
 static void saTargetConfigExport (PP *pp)
 {
@@ -966,11 +1054,15 @@ static void saTargetConfigExport (PP *pp)
   if (! pp->tConfigFileName)
     {
       if (nMax)
-	aceOutf (ao, "G\t%s\n", absoluteFileName (arrp (tcs, 0, TC)->fileName, h)) ;
+	{
+	  TC *tc = arrp (tcs, 0, TC) ;
+	  aceOutf (ao, "G\t%s\tsize=%ld,bonus=%d\n", absoluteFileName (tc->fileName, h), tc->size, tc->bonus) ;
+	}
     }
   else
     { /* parse exactly as in saTargetParseConfig, the valid lines are numbered as in pp->tArray */
       ACEIN ai = aceInCreate (pp->tConfigFileName, 0, h) ;
+      int nBlank = 0 ;
 
       while (aceInCard (ai))
 	{
@@ -978,16 +1070,36 @@ static void saTargetConfigExport (PP *pp)
 	  char *card = strnew (line ? line : "", h) ;
 	  char *cp = aceInWord (ai) ;
 	  
-	  if (! cp || ! *cp || *cp == '#' || nn >= nMax)
+	  if (! cp || ! *cp)
+	    { nBlank++ ; continue ; }  /* drop the empty lines at the end of the file */
+	  for ( ; nBlank > 0 ; nBlank--)
+	    aceOut (ao, "\n") ;
+	  if (*cp == '#' || nn >= nMax)
 	    { aceOutf (ao, "%s\n", card) ; continue ; }
 	  TC *tc = arrp (tcs, nn++, TC) ;
 	  aceInStep (ai, '\t') ;
 	  aceInWord (ai) ;                /* the original file name */
 	  aceInStep (ai, '\t') ;
-	  cp = aceInPos (ai) ;            /* the options */
 	  aceOutf (ao, "%c\t%s", tc->targetClass, absoluteFileName (tc->fileName, h)) ;
-	  if (cp && *cp)
-	    aceOutf (ao, "\t%s", cp) ;
+	  cp = aceInWord (ai) ;           /* the options, coma delimited, possibly followed by a comment */
+	  const char *sep = "\t" ;
+	  char *comment = 0 ;
+	  while (cp && *cp)
+	    {
+	      if (*cp == '#')
+		{ comment = strstr (card, cp) ; break ; }
+	      char *cq = strchr (cp, ',') ;
+	      if (cq) *cq++ = 0 ;
+	      if (*cp && strncasecmp (cp, "bonus=", 6) && strncasecmp (cp, "size=", 5)) /* these 2 are exported below */
+		{ aceOutf (ao, "%s%s", sep, cp) ; sep = "," ; }
+	      cp = cq ;
+	      if (! cp || ! *cp)
+		{ aceInStep (ai, '\t') ; cp = aceInWord (ai) ; }
+	    }
+	  if (tc->targetClass != 'A')
+	    aceOutf (ao, "%ssize=%ld,bonus=%d", sep, tc->size, tc->bonus) ;
+	  if (comment)
+	    aceOutf (ao, "\t%s", comment) ;
 	  aceOut (ao, "\n") ;
 	}
     }

@@ -2498,6 +2498,7 @@ int main (int argc, const char *argv[])
   /*******************  otherwise verify the existence of the indexes ********************/
   
   p.nIndex = NN = saConfigCheckTargetIndex (&p) ;
+  saTargetClassBonusRead (&p) ;  /* use the bonus chosen by the index constructor */
   if (p.minLength < p.seedLength) p.minLength = p.seedLength ;
 
   saSetGetAdaptors (3, 0, 0, 0, 0, &(p.minAli)) ;  /* set=3: just set minAli */
@@ -2600,7 +2601,6 @@ int main (int argc, const char *argv[])
       
       /* wait untill the genome is ready */
       channelGet (p.gmChan, &p.bbG, BB) ;
-      saTargetClassInit (&p, &p.bbG, FALSE) ; /* set the class bonus before we launch the aligners */
       p.genomeLength = p.bbG.genomeLength ;
       nTargets = p.bbG.dnas ? arrayMax (p.bbG.dnas) - 1 : 0 ; /* count now, the genome is released before the end */
 
