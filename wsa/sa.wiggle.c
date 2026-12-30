@@ -67,8 +67,9 @@ static int wiggleCreate (const PP *pp, BB *bb)
   if (iMax)
     for (ii = 0, ap = bigArrp (bb->aligns, 0, ALIGN) ; ii < iMax ; ap++, ii++)
       {
-	int mult = ap->nTargetRepeats ? ap->nTargetRepeats : 1 ;
-	int weight = 720/mult ;
+	int nRepeats = ap->nTargetRepeats ? ap->nTargetRepeats : 1 ;
+	long int mult = bb->multiplicity ? arr (bb->multiplicity, ap->read, int) : 1 ; /* number of identical reads merged in this read */
+	long int weight = (720 * mult) / nRepeats ;
 	int targetClass = ap->targetClass ;
 	
 	switch (targetClass)
@@ -483,8 +484,8 @@ static void wiggleExportPair (const PP *pp, int nw, int type)
 {
   if (type)
     {
-      wiggleExportOne (pp, nw    , 0, 0, 0) ;   /* f strand */
-      wiggleExportOne (pp, nw + 1, 0, 0, 0) ;   /* r strand */
+      wiggleExportOne (pp, nw    , type, 0, 0) ;   /* f strand */
+      wiggleExportOne (pp, nw + 1, type, 0, 0) ;   /* r strand */
     }
   else if (type == 0) /* unique forward or reverse */
     {         /* in this case only exportOne allocates aaa on hPair */
@@ -745,7 +746,7 @@ static GeneCounts wiggleExportGeneCounts (const PP *pp)
 	      gc2->boxCount += gc->boxCount ;
 	    }
 	}
-      bigArrayMax (allGeneC) = jgc ;
+      igcMax = bigArrayMax (allGeneC) = jgc + 1 ;  /* drop the records which were merged */
 
       
       ACEOUT ao = aceOutCreate (pp->outFileName, "geneCounts.tsf", pp->gzo, h) ;
@@ -969,7 +970,10 @@ GeneCounts saWiggleExport (PP *pp)
 	  )
 	{
 	  if (pp->geneCounts)
-	    array (pp->geneCounts, nw, BigArray) = bigArrayHandleCreate (2048, long int, h) ;
+	    { /* genes of the forward and of the reverse strand */
+	      array (pp->geneCounts, nw, BigArray) = bigArrayHandleCreate (2048, long int, h) ;
+	      array (pp->geneCounts, nw + 1, BigArray) = bigArrayHandleCreate (2048, long int, h) ;
+	    }
 	  channelPut (pp->wwChan, &nw, int) ;
 	}
     }

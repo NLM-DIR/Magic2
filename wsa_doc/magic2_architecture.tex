@@ -481,19 +481,35 @@ the correct class systematically, and the more numerous the decoys the
 worse it gets.
 Mitochondria against NUMTs pose the identical problem.
 
-Magic2 corrects it with a fixed bonus: alignments to classes
-\texttt{M}, \texttt{C} and \texttt{R} score $2\times\texttt{errCost}$
-higher than they otherwise would, so an organellar or ribosomal
-placement prevails unless a genomic placement is better by more than two
-substitutions.
+Magic2 corrects it by adding to the score of each alignment a fixed
+bonus, which depends on the class of the target and is expressed in units
+of \texttt{errCost}:
+
+\begin{center}
+\begin{tabular}{lr}
+\toprule
+Class & Bonus \\
+\midrule
+\texttt{M}, \texttt{C} (mitochondria, chloroplast)      & $+1\times\texttt{errCost}$ \\
+\texttt{R} (ribosomal RNA)                              & $+2\times\texttt{errCost}$ \\
+\texttt{E}, \texttt{D} (ERCC and DNA spike-ins)         & $+2\times\texttt{errCost}$ \\
+\texttt{T} (transposons)                                & $+2\times\texttt{errCost}$ \\
+\texttt{B}, \texttt{V} (bacteria, viruses)              & $-3\times\texttt{errCost}$ \\
+All other upper-case classes, including the genome \texttt{G} & 0 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent
+An organellar placement thus prevails unless a genomic placement is
+better by more than one substitution, and a ribosomal placement unless
+it is better by more than two.
+Conversely, the bonus of classes \texttt{B} and \texttt{V} is negative:
+a read is attributed to a contaminant only if its best placement in the
+genome is worse by more than three substitutions.
 Expressing the bonus in error units rather than absolute points keeps it
 calibrated when \texttt{errCost} switches between 4 and 8 on the pilot
 data (Section~\ref{sec:pilot}).
-Classes \texttt{E}, \texttt{B} and \texttt{V} receive no bonus and need
-none: spike-ins, bacteria and viruses are alien to the genome and have
-no imitations there to compete with.
-The bonus exists exactly where a class competes with genomic look-alikes
-of itself, and nowhere else.
 Short targets compete with their own copy in the genome, and receive a
 bonus of one \texttt{errCost} (Section~\ref{sec:short_align}).
 

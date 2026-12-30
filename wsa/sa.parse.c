@@ -167,10 +167,11 @@ static int readScanId (unsigned char *buf, char prefix, int *suffixp, int *idLnp
 
 /******************************************************************/
 /* readScanQual
- * accept a full single line of fastq quality factors
+ * accept a full single line of fastq quality factors, preceded by its + identifier line
  * Returns number of consumed char, including \n
+ *   *qBufp points to the first quality factor, *qLnp is their number
  */
-static int readScanQual (unsigned char *buf, int *qLnp)
+static int readScanQual (unsigned char *buf, unsigned char **qBufp, int *qLnp)
 {
   int ln1 = 0, ln2 = 0, qLn = 0 ;
   unsigned char *cq ;
@@ -196,13 +197,16 @@ static int readScanQual (unsigned char *buf, int *qLnp)
 	  qLn = ln2 ;
 	}
     }
+  if (qLn > 0 && buf[ln1 + qLn - 1] == '\r')  /* dos file */
+    buf[ln1 + --qLn] = 0 ;
+  *qBufp = buf + ln1 ;
   *qLnp = qLn ;
   return ln1 + ln2 ;
 } /* readScanQual */
 
 /******************************************************************/
 /* readScanDna
- * accept full lines untill terminal 0 or > or @
+ * accept full lines untill terminal 0 or > or @ or, in fastq format, the + line which precedes the quality factors
  * Returns number of consumed char, including \n
  */
 static int readScanDna (unsigned char *buf, int *dnaLnp)
@@ -218,6 +222,7 @@ static int readScanDna (unsigned char *buf, int *dnaLnp)
 	case 0: 
 	case '@':
 	case '>': if (cp[1]!='<')cp--;*cp = 0 ; goto done ; break ;
+	case '+': cp-- ; *cp = 0 ; goto done ; break ;   /* fastq, stay in front of the + line */
 	case '\r': break ;
 	case '\n': break ;
 	default: *cq++ = *cp ; break ;
@@ -309,15 +314,20 @@ static int saRegisterQuality (BB *bb, unsigned char *cp, Array qualityArray)
   int nR = arrayMax (dnaRecords) ;
   DnaRecord *r  = arrayp (dnaRecords, nR - 1, DnaRecord) ;
   int ln = 0 ;
+  unsigned char *cr = 0 ;
   
-  int nn = readScanQual (cp, &ln) ;
+  if (*cp != '+')
+    messcrash ("Bad fastq format in read %d, a line starting with + is expected before the quality factors", nR/2) ;
+  int nn = readScanQual (cp, &cr, &ln) ;
+  if (ln != r->dnaLn)
+    messcrash ("Bad fastq format in read %d, found %d bases but %d quality factors", nR/2, r->dnaLn, ln) ;
 
   if (qualityArray)  /* we may not need the qualities */
     {
       r->xQual = arrayMax (qualityArray) + 1 ;
       unsigned char *cq = arrayp (qualityArray, r->xQual + ln + 1, unsigned char) ;  /* make room */
       cq = arrp (qualityArray, r->xQual, unsigned char) ; 
-      memcpy (cq, cp, ln + 1) ;
+      memcpy (cq, cr, ln) ; cq[ln] = 0 ;
     }
   return nn ;
 } /* saRegisterQuality */
@@ -399,6 +409,10 @@ static void saParseR12Buffers (const PP *pp, BB *bb)
       if (! bb->nPairs)
 	array (bb->dnaRecords, arrayMax (bb->dnaRecords), DnaRecord).xId = 0 ;
     }
+  /* the whole buffer should have been parsed, never silently truncate a badly formatted file */
+  while (*cp1 == '\n' || *cp1 == '\r' || *cp1 == ' ') cp1++ ;
+  if (*cp1)
+    messcrash ("Bad sequence format after read %d, an identifier line starting with %c is expected", arrayMax (bb->dnaRecords)/2 - 1, prefix) ;
   if (buf2 || format == FASTA2 || format == FASTQ2)
     bb->nPairs -= 1 ;
   saParse->nRecords = arrayMax (bb->dnaRecords) ;
@@ -555,27 +569,16 @@ static int saParseFastac (const PP *pp, RC *rc)
 
             case FASTQ:
             case FASTQ2:
-              /* Confirm we are on an id line, not a quality line.
-               * Find the line that precedes cp (i.e. the line ending at cp-1).
-               * If every character of that line is a valid DNA character then
-               * cp is pointing at a sequence line, not an id line -- move back.
+              /* Confirm we are on an id line, not on a quality line starting with @
+               * A record is 4 lines:  @id, dna, +, quality
+               * so 2 lines below an id line, we expect a +
+               * whereas 2 lines below a quality line we find the dna of the next read
+               * If these lines are not complete in this buffer -- move back
                */
-              {
-                unsigned char *prev = cp - 1 ;
-                while (prev > lo && *prev != '\n')
-                  prev-- ;
-                /* [prev+1 .. cp-1] is the previous line */
-                unsigned char *ps = prev + 1 ;
-                BOOL prevIsDna = (ps < cp) ;    /* assume true, falsify below */
-                while (ps < cp && prevIsDna)
-                  {
-                    if (!dnaDecodeChar[(int)(*ps)])
-                      prevIsDna = FALSE ;
-                    ps++ ;
-                  }
-                if (prevIsDna)  /* previous line is all-DNA => cp is on a sequence line */
-                  goto moveBack ;
-              }
+              cq = memchr (cp + 1, '\n', end - cp - 1) ;                /* end of the id line */
+              cq = cq ? memchr (cq + 1, '\n', end - cq - 1) : 0 ;       /* end of the dna line */
+              if (! cq || cq + 1 >= end || cq[1] != '+')
+                goto moveBack ;
               if (format == FASTQ2)
                 {
                   cq = ustrchr (cp + 1, '\n') ;

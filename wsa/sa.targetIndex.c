@@ -603,7 +603,7 @@ static long int saTargetIndexCreateDo (PP *pp)
   AC_HANDLE h = ac_new_handle () ;
   Array tArray = pp->tArray ;
   BigArray cwsN[pp->nIndex] ;
-  BigArray cwsSmallGenes ;
+  BigArray cwsSmallGenes = 0 ;
   int nMax = arrayMax (tArray) ;
   TC *tc = 0 ;
   char tBuf[25] ;
@@ -857,6 +857,59 @@ static long int saTargetIndexCreateDo (PP *pp)
 } /* saTargetIndexCreateDo */
 
 /**************************************************************/
+static char *absoluteFileName (const char *fNam, AC_HANDLE h)
+{
+  while (fNam[0] == '.' && fNam[1] == '/') /* filName exports ./f */
+    fNam += 2 ;
+  return filGetFullPath ((char *)fNam, h) ;
+} /* absoluteFileName */
+
+/**************************************************************/
+/* copy in the index directory the config file used to create the index
+ * comments and options are preserved
+ * the target file names are replaced by their absolute names
+ * so the index can be used from any directory
+ */
+static void saTargetConfigExport (PP *pp)
+{
+  AC_HANDLE h = ac_new_handle () ;
+  ACEOUT ao = aceOutCreate (hprintf (h, "%s/tConfig", pp->indexName), 0, 0, h) ;
+  Array tcs = pp->tArray ;
+  int nn = 0, nMax = tcs ? arrayMax (tcs) : 0 ;
+
+  if (! pp->tConfigFileName)
+    {
+      if (nMax)
+	aceOutf (ao, "G\t%s\n", absoluteFileName (arrp (tcs, 0, TC)->fileName, h)) ;
+    }
+  else
+    { /* parse exactly as in saTargetParseConfig, the valid lines are numbered as in pp->tArray */
+      ACEIN ai = aceInCreate (pp->tConfigFileName, 0, h) ;
+
+      while (aceInCard (ai))
+	{
+	  const char *line = aceInPos (ai) ;
+	  char *card = strnew (line ? line : "", h) ;
+	  char *cp = aceInWord (ai) ;
+	  
+	  if (! cp || ! *cp || *cp == '#' || nn >= nMax)
+	    { aceOutf (ao, "%s\n", card) ; continue ; }
+	  TC *tc = arrp (tcs, nn++, TC) ;
+	  aceInStep (ai, '\t') ;
+	  aceInWord (ai) ;                /* the original file name */
+	  aceInStep (ai, '\t') ;
+	  cp = aceInPos (ai) ;            /* the options */
+	  aceOutf (ao, "%c\t%s", tc->targetClass, absoluteFileName (tc->fileName, h)) ;
+	  if (cp && *cp)
+	    aceOutf (ao, "\t%s", cp) ;
+	  aceOut (ao, "\n") ;
+	}
+    }
+  ac_free (h) ;
+  return ;
+} /* saTargetConfigExport */
+
+/**************************************************************/
 /* The human genome index consumes around 18 Gigabytes of RAM */
 void saTargetIndexCreate (PP *pp)
 {
@@ -886,15 +939,8 @@ void saTargetIndexCreate (PP *pp)
 	       , pp->bbG.length
 	       ) ;
       
-      /* copy the actual config file used to create the index */
-      if (pp->tConfigFileName)
-	filFileCopy (pp->tConfigFileName, hprintf(h, "%s/tConfig", pp->indexName)) ;
-      else
-	{
-	  ACEOUT ao = aceOutCreate (filName (pp->indexName, "/tConfig", "w") , 0, 0, h) ;
-	  if (pp->tFileName)
-	    aceOutf (ao, "G\t%s\n", pp->tFileName) ;
-	}
+      /* copy the actual config file used to create the index, with absolute file names */
+      saTargetConfigExport (pp) ;
     }
   ac_free (h) ;
   return ;

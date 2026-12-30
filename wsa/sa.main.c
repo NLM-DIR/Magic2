@@ -397,7 +397,7 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
   int nTooManyRepeats = 0 ;
   int nBadTarget = 0 ;
   int absoluteMax = 0x1 << NTARGETREPEATBITS ;
-  int absoluteX1Max = 0x1 << ( 31 - 3 - NTARGETREPEATBITS) ;
+  int absoluteX1Max = 0x1 << ( 31 - 3 - NTARGETREPEATBITS) ; /* 8 Mb, x1 is shifted by 3 + NTARGETREPEATBITS and must remain positive */
   int maxTargetRepeats = pp->maxTargetRepeats  ;
   long int nIntronHits = 0 ;
   long int kMax = bigArrayMax (bb->sms) ;
@@ -406,18 +406,20 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 #else
   SEEDMATCH *smp = bigArrp (bb->sms, kk0, SEEDMATCH) ;
 #endif
-  unsigned int pair = smp->read >> 2 ;
+  unsigned int pair = smp->read >> (CW_SHIFT + 1) ; /* one more bit: read1/read2 */
 
   hits = bb->hits =  bigArrayReCreate(bb->hits, 256, HIT);
   intronHits = bb->intronHits = bigArrayReCreate (bb->intronHits, 128, INTRONHIT) ;
   
-  for (kk = kk0 ; kk < kMax && (smp->read >> 2) == pair ; kk++, smp++)
+  for (kk = kk0 ; kk < kMax && (smp->read >> (CW_SHIFT + 1)) == pair ; kk++, smp++)
     {
       long int a1, x1 ;
       HIT *hit = 0 ;
 
       if (!smp->target || smp->target > targetMax)
 	{ nBadTarget++ ; continue ; }
+      if (smp->x1 + seedLength >= absoluteX1Max)
+	messcrash ("read coordinate x1=%d too large, the maximal length of a read is %d bases", (int)smp->x1, absoluteX1Max) ;
       /* success, non intron case */
       if (((smp->targetFlags >> 31) & 0x1) == 0x0)
 	{
@@ -446,8 +448,6 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 		+ 1 ;         /* avoid zero */
 	      hit->x1 = x1 << 3 ;  /* reserve 3 bits for the intron seeds */
 	      hit->chrom = smp->target & (~0x1) ; /* zero the strand bit */
-	      if (hit->x1 > absoluteX1Max)
-		messcrash ("read coordinate x1=%d too large, please edit the source code", x1) ;
 	      hit->x1 = ( hit->x1 << NTARGETREPEATBITS) | nTargetRepeats ;  /* store inside x1 */
 	    }
 	  else    /* minus strand of the genome */
@@ -459,8 +459,6 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 		+ x1   /* locate the virtual position of base 0 of the read */
 		+ 1 ;  /* avoid zero */
 	      hit->x1 = x1 << 3 ;  /* reserve 3 bits for the intron seeds */
-	      if (hit->x1 > absoluteX1Max)
-		messcrash ("read coordinate x1=%d too large, please edit the source code", x1) ;
 	      hit->x1 = ( hit->x1 << NTARGETREPEATBITS) | nTargetRepeats ;  /* all intron seeds are valuable */			
 	    }
 	}
@@ -499,10 +497,9 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 		- (x1 - 2)          /* locate the virtual position of base 0 of the read */
 		- intronBonus       /* prefer intron match to exon match */
 		+ 1 ;               /* avoid zero */
-	      if (hit->x1 > absoluteX1Max)
-		messcrash ("read coordinate x1=%d too large, please edit the source code", x1) ;
 	      hit->x1 = ( hit->x1 << NTARGETREPEATBITS) | 0x1 ;  /* all intron seeds are valuable */
-	      
+	      hit->chrom ^= (hit->read & 0x1) ; /* flip chrom for the second read of a pair, the second hit is flipped below */
+
 	      /* Create a hit to the first two bases of the acceptor exon (x1/ a1 + da) */
 	      nn++ ;
 	      hit = bigArrayp (hits, k++, HIT) ;
@@ -519,12 +516,10 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 		- (x1)          /* locate the virtual position of base 0 of the read */
 		- intronBonus       /* prefer intron match to exon match */
 		+ 1 ;               /* avoid zero */
-	      if (hit->x1 > absoluteX1Max)
-		messcrash ("read coordinate x1=%d too large, please edit the source code", x1) ;
 	      hit->x1 = ( hit->x1 << NTARGETREPEATBITS) | 0x1 ;  /* all intron seeds are valuable */
 
 	      intronHit = bigArrayp (intronHits, nIntronHits++, INTRONHIT) ;
-	      intronHit->chrom = smp->target & (~0x1) ; /* zero the strand bit */
+	      intronHit->chrom = (smp->target >> CW_SHIFT) << 1 ; /* same coding as ALIGN->chrom, zero the strand bit */
 	      intronHit->read = smp->read >> 2 ;
 	      intronHit->a1 = a1 - 1 ;  /* last base of first exon */
 	      intronHit->a2 = a1 + da ; /* first base of second exon */
@@ -537,7 +532,7 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 	      x1 = smp->x1 + (((smp->target & 0x2) ? smallSeedLength : seedLength) - da1) - 1 ;  /* matching base on the read */
 	      
 	      intronHit = bigArrayp (intronHits, nIntronHits++, INTRONHIT) ;
-	      intronHit->chrom = smp->target | 0x1 ; /* set the strand bit */
+	      intronHit->chrom = ((smp->target >> CW_SHIFT) << 1) | 0x1 ; /* same coding as ALIGN->chrom, set the strand bit */
 	      intronHit->x1 = x1 ;
 	      intronHit->x2 = x1 + 1 ;
 	      intronHit->a2 = a1 - 1 ; /* first base of intron */
@@ -546,7 +541,7 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 	      if (intronHit->chrom != chromA)
 		{
 		  chromA = intronHit->chrom ;
-		  Array dnaG = arr (pp->bbG.dnas, chromA >> 2, Array) ;
+		  Array dnaG = arr (pp->bbG.dnas, chromA >> 1, Array) ;
 		  chromLength = arrayMax (dnaG) ;
 		}
 	      if (1)
@@ -572,7 +567,8 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 		- intronBonus       /* prefer intron match to exon match */
 		+ 1 ;               /* avoid zero */
 	      hit->x1 = ( hit->x1 << NTARGETREPEATBITS) | 0x1 ;  /* all intron seeds are valuable */
-			  
+	      hit->chrom ^= (hit->read & 0x1) ; /* flip chrom for the second read of a pair, the second hit is flipped below */
+
 	      /* Create a hit to the last two bases of the donor exon (x1-1,x1/ a1 + da+1,a1+da) */
 	      nn++ ;
 	      hit = bigArrayp (hits, k++, HIT) ;
@@ -785,16 +781,17 @@ static void sortAlignTableCaption (const PP *pp, ACEOUT ao)
   aceOutf (ao, "\tMissmatches: read position:type,... single base variation  (base in target > base in read); single base insertion (+ base inserted in read); single base deletion (- target base missing from read), given in the coordinates and the orientation of the read") ;
   aceOutf (ao, "\tMissmatches: target position:type,... single base variation  (base in target > base in read); single base insertion (+ base inserted in read); single base deletion (- target base missing from read), given in the coordinates and the orientation of the target") ;
   
+  aceOutf (ao, "\tTarget prefix, reserved, exported as -\tTarget suffix, reserved, exported as -") ;
   aceOutf (ao, "\t5' overhang read backwards, i.e complementary to the unaligned 5' part of the read, max %d bp", pp->OVLN) ;
   aceOutf (ao, "\t3' overhang read forward, i.e. identical to the unaligned 3' part of the read, max %d bp", pp->OVLN) ;
   
-  aceOutf (ao, "\tChain\tFragment length as measured on target in case of paired end sequencing or 0 if not available at this stage of the program") ;
+  aceOutf (ao, "\tChain, all lines of a read with the same chain number belong to the same alignment\tChain score, sum of the scores of the exons, including the class bonus") ;
   aceOutf (ao, "\n") ;
   
   aceOutf (ao, "#Run/Read\tScore\tRead multiplicity\tLength to align\tAligned length\tfrom base\tto base in read") ;
   aceOutf (ao, "\tTarget class\tGene (X__name for RefSeq)\tTarget multiplicity\tTarget name (_name for RefSeq)\tfrom base\tto base on target") ;
   
-  aceOutf (ao, "\tNumber of %s bases\tNumber of mismatches\tPosition:type in read\tPosition:type in target\t5'overhang (reverse-complemented)\t3'Overhang\tchain\\tPair length", pp->solid ? "corrected" : "N") ;
+  aceOutf (ao, "\tNumber of %s bases\tNumber of mismatches\tPosition:type in read\tPosition:type in target\tTarget prefix\tTarget suffix\t5'overhang (reverse-complemented)\t3'Overhang\tChain\tChain score", pp->solid ? "corrected" : "N") ;
   
   aceOutf (ao, "\n") ;
 } /* sortAlignTableCaption */
@@ -827,7 +824,7 @@ static void exportDoNoGz (const PP *pp, BB *bb)
       int a2 = ap->a2 ;
       int nerr = ap->nErr ;
       int nN = ap->nN ;
-      int mult = bb->multiplicity ? arr (bb->multiplicity, read >> 1, int) : 1 ;
+      int mult = bb->multiplicity ? arr (bb->multiplicity, read, int) : 1 ;
       if (read)
 	{
 	  if (bb->lostReadNaming)
@@ -1572,7 +1569,7 @@ void saUsage (char *message, int argc, const char **argv)
 	       "//\n"
 	       "// TARGET CREATION:\n"
 	       "// --createIndex <directory_name>\n"
-	       "// --seedLength <int> : default 18, min 10, max 19\n"
+	       "// --seedLength <int> : default 18 for targets > 256 Mb, 16 for targets > 1 Mb, 14 below, min 8, max 19\n"
 	       "// --maxTargetRepeats <int> : default[81], do not index highly repeated target words\n"
 	       "// -t <fasta_FileName>\n"
 	       "//    Single target, for example a fasta file containing all the chromosomes of a given organism\n"
@@ -1620,6 +1617,7 @@ void saUsage (char *message, int argc, const char **argv)
 	       "//        interleaved fasta and fastq files present paired end reads as consecutive records\n" 
 	       "//     for example when using  '-i - ' to pipe sequence files into the pipeline\n"
 	       "//       example 3: zcat fx.*.fastq.gz | sortalign -x XYZ -i --fastq -o results/fx\n"
+	       "// --srr <SRR1,SRR2,...> : a list of SRA runs, equivalent to -i SRR1,SRR2,...\n"
 	       "// -I <config_fileName>\n"
 	       "//     A more precise definition of a set of sequencing files to be analysed\n"
 	       "//     Each line contains 1 to 3 tab separated columns\n"
@@ -1646,13 +1644,13 @@ void saUsage (char *message, int argc, const char **argv)
 	       "//  --sraCaching\n"
 	       "//    When the requested sequences are is SRA format they are automatically downloaded from NCBI SRA archive\n"
 	       "//    If --sraCaching is set, data are saved as (large) .fastq.gz or .fasta.gz in the ./SRA local directory\n"
-	       "//    Paired end runs are stored as interleaved .sample_12.fastq.gz default(or .sample_12.fasta.gz\n"
+	       "//    Paired end runs are stored as interleaved .sample_12.fasta.gz (default) or .sample_12.fastq.gz (if --fastq is set)\n"
 	       "//    Or as pairs of files _R1.fastq.gz, _R2.fastq.gz\n"
 	       "//    This is only useful if you intend to align these sequences several times or reuse them in other programs\n" 
 	       "//  --sraDownload SRR123,SRR456,SRR999 [--fasta] [--fastq] [--split_pairs]\n"
 	       "//    Just download a set of SRR entries into the cache directory ./SRA/SRR123.fasta.gz ... \n"
-	       "//    the format is .fastq (default) or .fasta (if --fasta is set)\n"
-	       "//    Paired end data are interleaved by default (.sample_12.fastq.gz) unless --split_pairs is set\n"
+	       "//    the format is .fasta (default) or .fastq (if --fastq is set)\n"
+	       "//    Paired end data are interleaved by default (.sample_12.fasta.gz) unless --split_pairs is set\n"
 	       "//    This command is optional, since sortalign provides direct SRA access\n"
 	       "//    --maxGB <float> : [default no limit]\n"
 	       "//      Limit the sraDownload to <float> Gigabases per SRR entry\n" 
@@ -1677,12 +1675,12 @@ void saUsage (char *message, int argc, const char **argv)
 	       "//      These coefficients are not used by this aligner, just echoed to sam/bam on request\n"
 	       "//\n"
 	       "// DATA FILTERS:\n"
-	       "// --minReadLength  <int> : [default 20 (or max read lenght)]\n"
+	       "// --minReadLength  <int> : [default: the seed length of the index]\n"
 	       "//     Drop reads shorter than this limit\n"
-	       "//     The default 20 is lowered to max-read-length if shorter, simplifying short-RNA analysis\n"
-	       "// --minEntropy  <int> : [default 20 (or max read lenght/2)]\n"
+	       "//     A value smaller than the seed length is raised to the seed length\n"
+	       "// --minEntropy  <int> : [default 5]\n"
 	       "//     Drop reads withg base-4 entropy shorter than this limit\n"
-	       "//     The default 20 is lowered to max-read-length/2 if shorter, simplifying short-RNA analysis\n"
+	       "//     A read with entropy above half its length is never dropped\n"
 	       "// REQUEST\n"
 	       "// --RNA | --DNA : [optional] the code automatically distinguises RNA from DNA\n"
 	       "//     By setting one of these option, you impose the alignment mode, otherwise you let the code choose\n"
@@ -1692,7 +1690,7 @@ void saUsage (char *message, int argc, const char **argv)
 	       "//     The score s is computed as s = #aligned bases - errCost * #errors\n"
 	       "//   --minAli <int> : [default 30] minimal length of the alignment\n"
 	       "//   --minScore <int> : [default 30] minimal score  of the alignment\n"
-	       "//   --errCost <int> : [default 8] cost of substitition, or short indel up to 3 bases\n"
+	       "//   --errCost <int> : [default 4 or 8, selected from the first reads of the run] cost of substitition, or short indel up to 3 bases\n"
 	       "//   --errMax <int> : [default NA] maximal number of mismatches in any (partial) alignment\n"
 	       "//   --errRateMax <int> : [default 12] maximal percentage of mismatches in any (partial) alignment\n"
 	       "//   --no_splice : only accept comtinuous alignments, [by default search also spliced alignments]\n"
@@ -1705,8 +1703,9 @@ void saUsage (char *message, int argc, const char **argv)
 	       "// (--snp : not yet ready) Report candidate SNP counts (substitutions and short indels)\n"
 	       "// STEPPING\n"
 	       "// --step <int>, take a seed every <int> base\n"
-	       "//   while createIndex, the default is 1 for targets < 1Mb, 3 for larger targets, 5 would accelerate the code\n"
-	       "//   while analysing the reads, the default is 2. --step 1 would increase sensitivity\n"
+	       "//   while createIndex, the default is 2, a larger step (4 or 6) gives a smaller index and accelerates the code\n"
+	       "//      an odd value is raised to the next even value\n"
+	       "//   while analysing the reads, the default is the step of the index. --step 1 would increase sensitivity\n"
 	       "//\n"
 	       "// OPTIONAL TECHNICAL PARAMETERS\n"
 	       "//   Unless the program refuses to run, it is probably best not to specify these parameters\n"
@@ -1715,16 +1714,16 @@ void saUsage (char *message, int argc, const char **argv)
 	       "//     All code layers execute at the same time, the work-load among layers is self balancing\n"
 	       "//     and each agent and communication channel runs in its own virtual thread.\n"
 	       "//   There is no limit to the size of the input, as data continuously flow in and out\n"
-	       "// --nA or --nAgents <int> : [default 10] number of agent in each code layer\n"
-	       "// --nB or --nBlocks <int> : [default 20] number of simultaneous data blocks circulating in the pipeline\n"
-	       "// --bMax <int> : [default 20] (range 1--1024) max number of mega-bases in a data block.\n"
+	       "// --nA or --nAgents <int> : [default 3/2 * number of CPUs] number of agent in each code layer\n"
+	       "// --nB or --nBlocks <int> : [default 3/2 * default nAgents] number of simultaneous data blocks circulating in the pipeline\n"
+	       "// --bMax <int> : [default 3] (range 1--1024) max number of mega-bases in a data block.\n"
 	       "// --NN <int> : [default 16] split the seed files in NN parts, allowed values (1,2,4,8,16,32,64)\n"
 	       "//              seedLength > 16 imply NN >= 4^(sedLength - 16)\n"
-	       "// --max_threads <int>  : [default 128] maximal number of simultaneous UNIX threads\n"
+	       "// --max_threads <int>  : [default: half the limit of the system, or 64 if unlimited, min 24] maximal number of simultaneous UNIX threads\n"
 	       "//    Do not impose a low value, like --max_threads 8 or 16, the code will not run correctly\n"
 	       "//    Possible values are \n"
 	       "//        --nBlocks 1 : for a small test\n"
-	       "//        --nAgents 10 --nBlocks 10 --max_threads 128 : default, uses less than 32 Gbytes of RAM\n"
+	       "//        --nAgents 10 --nBlocks 10 --max_threads 128 : uses less than 32 Gbytes of RAM\n"
 	       "//        --nAgents 20 --nBlocks 30 --max_threads 512 : on a large machine\n"
 	       "//    These parameters do not limit the amount of data to be processed, they affect the speed\n"
 	       "//    If no message is emited within the first minute, the computer is overloaded,\n"
@@ -1768,6 +1767,7 @@ int main (int argc, const char *argv[])
   BOOL debug = FALSE ;
   int n = 0 ;
   int nRunsDone = 0, nRunsToDo = 0 ;
+  int nTargets = 0 ;
   long int skips0 = 0, skips1 = 0, skips2 = 0, skips3 = 0, skips4 = 0, skipsFound = 0, skipsNotFound = 0 ;
   char tBuf[25] ;
   char tBuf0[25] ;
@@ -1942,26 +1942,46 @@ int main (int argc, const char *argv[])
 			 "magic2_torch --torch-probe failed (rc=%d), falling back to magic2_gpu\n",
 			 probe_rc) ;
 	    }
-	  vTXT txt = vtxtHandleCreate (h) ;
+	  /* Replace this process using execvp
+	   *   the arguments are passed as they are, spaces and special characters are not seen by a shell
+	   *   the caller directly receives the exit code of the aligner
+	   */
+	  const char *args[argc + 8] ;
+	  int nArgs = 0 ;
 
 	  /* NUMA binding always apply when node >= 0, even for GPU runs. */
 	  if (node >= 0)
-	    vtxtPrintf (txt, "/usr/bin/numactl --cpunodebind=%d --membind=%d ", node, node) ;
+	    {
+	      args[nArgs++] = "numactl" ;
+	      args[nArgs++] = hprintf (h, "--cpunodebind=%d", node) ;
+	      args[nArgs++] = hprintf (h, "--membind=%d", node) ;
+	    }
 
 	  /* Binary and all original arguments.*/
-	  vtxtPrintf (txt, "%s", binary) ;
+	  args[nArgs++] = binary ;
 	  for (int i = 1 ; i < argc ; i++)
-	    vtxtPrintf (txt, " %s", argv[i]) ;
+	    args[nArgs++] = argv[i] ;
 
 	  /* Prevent recursion.                */
-	  vtxtPrintf (txt, " --numactl") ;
+	  args[nArgs++] = "--numactl" ;
 
 	  /* Tell magic2  which device to use. */
 	  if (ngpu > 0 && bestGpu >= 0)
-	    vtxtPrintf (txt, " --gpu_device %d", bestGpu) ;
+	    {
+	      args[nArgs++] = "--gpu_device" ;
+	      args[nArgs++] = hprintf (h, "%d", bestGpu) ;
+	    }
+	  args[nArgs] = 0 ;
 
-	  fprintf (stderr, "%s\n", vtxtPtr (txt)) ;
-	  return system (vtxtPtr (txt)) ;
+	  for (int i = 0 ; i < nArgs ; i++)
+	    fprintf (stderr, "%s%s", i ? " " : "", args[i]) ;
+	  fprintf (stderr, "\n") ;
+	  fflush (stdout) ;
+	  fflush (stderr) ;
+	  execvp (args[0], (char * const *) args) ;
+
+	  /* we only come here if execvp failed, continue without binding */
+	  fprintf (stderr, "Warning: cannot launch %s, continue without it\n", args[0]) ;
 	}
     }
 #endif  /* __linux__ */
@@ -2139,12 +2159,21 @@ int main (int argc, const char *argv[])
 
   
   getCmdLineText (h, &argc, argv, "-i", &(p.inFileName)) ;
+  {{ /* --srr SRR1,SRR2 is equivalent to -i SRR1,SRR2 */
+      const char *srr = 0 ;
+      if (getCmdLineText (h, &argc, argv, "--srr", &srr))
+	{
+	  if (p.inFileName)
+	    saUsage ("conflicting parameters -i and --srr, both define the input files", argc, argv) ;
+	  p.inFileName = srr ;
+	}
+    }}
   getCmdLineText (h, &argc, argv, "-I", &(p.inConfigFileName)) ;
 
   /* check that input files were provided */
   if (! p.createIndex && 
       ! p.inFileName && ! p.inConfigFileName)
-    saUsage ("missing parameter -i or -I inputFileName(s)", argc, argv) ;
+    saUsage ("missing parameter -i, --srr or -I inputFileName(s)", argc, argv) ;
   if (p.inFileName && p.inConfigFileName)
     saUsage ("conflicting parameter -i and -I, both define the input files", argc, argv) ;
 
@@ -2203,7 +2232,22 @@ int main (int argc, const char *argv[])
   /* action options ***/
   p.peaks = getCmdLineBool (&argc, argv, "--peaks") ;
   p.wiggle = getCmdLineBool (&argc, argv, "--wiggles") ;
-  p.wiggleEnds = getCmdLineBool (&argc, argv, "--wiggleEnds") ;
+  p.wiggleEnds = getCmdLineBool (&argc, argv, "--wiggle_ends") ;
+  if (p.full && ! p.createIndex)
+    { /* must be set before we choose the format of the wiggles */
+      p.align = TRUE ;
+      p.wiggle = TRUE ; // implies geneCounts
+      p.wiggleEnds = TRUE ;
+      p.peaks = TRUE ;
+      // p.bam = TRUE ;
+    }
+  if (p.wiggleEnds || p.peaks) /* they are derived from the wiggles */
+    p.wiggle = TRUE ;
+  if (getCmdLineBool (&argc, argv, "--genes") && ! p.wiggle)
+    { /* the gene counts are derived from the wiggles, implied by --wiggles or --full */
+      p.wiggle = TRUE ;
+      p.noWig = TRUE ;  /* the user only wants the counts, do not export the wiggles */
+    }
   p.wiggle_step = 0 ;  /* examples s=10, 5, 1, if not set by user the default is set in saConfigCheckTargetIndex  */
   getCmdLineInt (&argc, argv, "--wiggle_step", &(p.wiggle_step)) ;
   getCmdLineInt (&argc, argv, "--min_peak_coverage", &(p.min_peak_coverage)) ;
@@ -2261,23 +2305,16 @@ int main (int argc, const char *argv[])
    */
   p.run = 0 ;
   getCmdLineText (h, &argc, argv, "-r", &(p.runName)) ;
-  if (getCmdLineText (h, &argc, argv, "--run", &(p.runName)))
+  getCmdLineText (h, &argc, argv, "--run", &(p.runName)) ;
+  if (p.runName)
     {
       if (! saSanitizeRunName (p.runName))
 	{
-	  fprintf (stderr, "--run %s  // a run name is used as a directory name, it should not contain spaces or special characters,\n please only use characters a-z A-Z 0-9 and .-_\n", p.runName) ;
+	  fprintf (stderr, "--run \"%s\"  // a run name is used as a directory name, it should not contain spaces or special characters,\n please only use characters a-z A-Z 0-9 and .-_\n", p.runName) ;
 	  exit (1) ;
 	}
     }
 
-  if (p.full && ! p.createIndex)
-    {
-      p.align = TRUE ;
-      p.wiggle = TRUE ;  // implies geneCounts
-      p.wiggleEnds = TRUE ;
-      p.peaks = TRUE ;
-      // p.bam = TRUE ;
-    }
   
   /***************** method name, only used in some output files, convenient when optimizing parameters */
   
@@ -2328,6 +2365,8 @@ int main (int argc, const char *argv[])
     p.nBlocks = 1 ; /* but we wish to be able to reset nBlocks even in debug mode */
   if (!getCmdLineInt (&argc, argv, "--nBlocks", &(p.nBlocks)))
     getCmdLineInt (&argc, argv, "--nB", &(p.nBlocks));
+  if (nAgents < 1) nAgents = 1 ;     /* with zero agent the pipeline would wait for ever */
+  if (p.nBlocks < 1) p.nBlocks = 1 ;
   if (p.nBlocks == 1)
     { nAgents = 1 ; }
 
@@ -2452,6 +2491,7 @@ int main (int argc, const char *argv[])
 	p.maxTargetRepeats = 81 ;  /* was 81  31 12 */
 
       saTargetIndexCreate (&p) ;
+      nTargets = p.bbG.dnas ? arrayMax (p.bbG.dnas) - 1 : 0 ;
       goto done ;
     }
 
@@ -2576,6 +2616,7 @@ int main (int argc, const char *argv[])
       /* wait untill the genome is ready */
       channelGet (p.gmChan, &p.bbG, BB) ;
       p.genomeLength = p.bbG.genomeLength ;
+      nTargets = p.bbG.dnas ? arrayMax (p.bbG.dnas) - 1 : 0 ; /* count now, the genome is released before the end */
 
       
       if (! p.bbG.cwsN[0] && ! p.bbG.gpu_idx)
@@ -2662,14 +2703,14 @@ int main (int argc, const char *argv[])
 
 	  p.scratchesL = arrayHandleCreate (2 * chromMax * runMax, Array, h) ;
 	  p.scratchesR = arrayHandleCreate (2 * chromMax * runMax, Array, h) ;
-	  array (p.scratchesR, 2 * chromMax * runMax - 1, SCR) = 0 ; /* initialize */
+	  array (p.scratchesL, 2 * chromMax * runMax - 1, SCR) = 0 ; /* initialize */
 	  array (p.scratchesR, 2 * chromMax * runMax - 1, SCR) = 0 ; /* initialize */
 	}
       else
 	{
 	  p.wigglesL = arrayHandleCreate (2 * chromMax * runMax, BigArray, h) ;
 	  p.wigglesR = arrayHandleCreate (2 * chromMax * runMax, BigArray, h) ;
-	  array (p.wigglesR, 2 * chromMax * runMax - 1, BigArray) = 0 ; /* initialize */
+	  array (p.wigglesL, 2 * chromMax * runMax - 1, BigArray) = 0 ; /* initialize */
 	  array (p.wigglesR, 2 * chromMax * runMax - 1, BigArray) = 0 ; /* initialize */
 	}
     }
@@ -2864,7 +2905,7 @@ int main (int argc, const char *argv[])
       printf ("%s: Program end elapsed %d s\n",  timeBufShowNow (tBuf), ns) ; 
     }
 
-  printf ("\tTarget %d sequences %ld bases\n", p.bbG.dnas ? arrayMax (p.bbG.dnas) - 1 : 0, p.bbG.length) ;
+  printf ("\tTarget %d sequences %ld bases\n", nTargets, p.bbG.length) ;
   if (1 || p.debug) printf ("Skips: 0=%ld, %d=%ld, %d=%ld, %d=%ld, %d=%ld, found=%ld, notFound=%ld\n",
 			    skips0, step1, skips1, step2, skips2, step3, skips3, step4, skips4, skipsFound, skipsNotFound);
   if (1 || p.debug) printf ("SeedLength %d, tStep=%d, iStep=%d, wigStep=%d, maxTargetRepeats read/target=%d/%d, nCPU=%d nAgents=%d nBlocks=%d NN=%d BMAX=%d\n"
