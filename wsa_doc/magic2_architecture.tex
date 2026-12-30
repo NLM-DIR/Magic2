@@ -71,6 +71,8 @@ DNA-seq reads against an annotated or unannotated reference genome,
 augmented with its mitochondria, exemplars of its ribosomal RNA
 precursor and of its main repeat elements, and optionally its most
 frequent contaminants (Section~\ref{sec:target}).
+Micro-RNA and other short-read libraries are recognised and analysed
+without any option (Section~\ref{sec:short_reads}).
 In a single pass Magic2 produces alignments, gene-expression counts,
 intron-support tables, poly(A) addition sites, candidate transcription
 start sites, coverage tracks, and rich QC metrics.
@@ -365,6 +367,8 @@ Code & Class & Content \\
 \texttt{B} & Bacteria      & Expected bacterial contaminants \\
 \texttt{V} & Virus         & Expected viral contaminants \\
 \texttt{A} & Annotation    & GTF/GFF, or a bare intron list \\
+\texttt{a}--\texttt{z} & Short targets & Micro-RNAs, tRNAs, \ldots\
+                             (Section~\ref{sec:short_targets}) \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -490,6 +494,8 @@ none: spike-ins, bacteria and viruses are alien to the genome and have
 no imitations there to compete with.
 The bonus exists exactly where a class competes with genomic look-alikes
 of itself, and nowhere else.
+Short targets compete with their own copy in the genome, and receive a
+bonus of one \texttt{errCost} (Section~\ref{sec:short_align}).
 
 Three mechanisms thus act together, and each is needed.
 Per-class multiplicity counting keeps the true sequence in the index.
@@ -1403,6 +1409,8 @@ individual score (or all tied-best scores) is retained.
 
 Reads or pairs whose best score falls below \texttt{minScore}=30
 or whose aligned length is below \texttt{minAli}=30 are discarded.
+In short-read mode, both limits are lower and depend on the length of the
+target (Section~\ref{sec:short_minimum}).
 
 \subsection{Long-read rafias}
 \label{sec:rafias}
@@ -1589,6 +1597,187 @@ A \texttt{--species worm} command-line override is also accepted for
 convenience.
 
 %% ===============================================================
+\section{Short reads: the 9-mer index}
+\label{sec:short_reads}
+
+Micro-RNA libraries are usually sequenced as 50-base reads containing about
+22 bases of RNA followed by the adaptor.
+Magic2 analyses them with the same command as any other library, using a
+second index of very short seeds, restricted to targets chosen by the user.
+
+\subsection{Why 18-mers are not enough}
+\label{sec:short_why}
+
+A 22-base read contains only five 18-mers, and a single mismatch at any of
+14 of its 22 positions destroys them all.
+The same read contains 14 9-mers, of which at least five survive one
+mismatch, wherever it falls.
+More generally, 9 is the longest seed that always survives one mismatch in
+a read of 18 bases or more.
+
+The price is specificity.
+There are only $4^9/2 = 2^{17}$ distinct strand-agnostic 9-mers.
+Each occurs by chance about 24{,}000 times in the human genome, where it is
+useless, but only 8 times in a target of 1\,Mb.
+Very short seeds are affordable against a small target and nowhere else.
+
+Long reads do not need them.
+One seed is enough to locate a read, and at 5\,\% divergence fewer than
+1\,\% of the 150-base reads fail to provide an 18-mer seed, whereas each
+would bring over 1{,}000 chance 9-mer matches per megabase of target.
+
+\subsection{Short targets}
+\label{sec:short_targets}
+
+Short targets are declared in the target configuration with a lower-case
+code (Section~\ref{sec:target}).
+All the targets, long and short, are indexed together with the standard
+seeds.
+The short targets are then indexed a second time, with 9-mers taken at
+every position ($p=1$), in a single additional table.
+
+The cumulated length of the short targets is measured before any index is
+built, and exceeding 8\,Mb is a fatal error.
+At that size each 9-mer already occurs 64 times by chance, close to the
+multiplicity limit of Section~\ref{sec:multiplicity}, which would start to
+mask the index.
+
+An automatic extraction of the small genes from the GTF or GFF annotation
+was tried and abandoned.
+The description of small RNAs in these files varies between species, and
+even within one file.
+Here the user knows better than the program, so the choice is explicit.
+
+\subsection{Triggering}
+\label{sec:short_trigger}
+
+The short-read mode is decided by the pilot phase
+(Section~\ref{sec:pilot}).
+It is switched on if the index contains short targets and if more than
+30\,\% of the pilot reads are shorter than 30 bases once the adaptor is
+removed.
+The pilot block then loops back to the clipping step, so that its seeds are
+extracted again from the clipped reads.
+
+\subsection{Alignment}
+\label{sec:short_align}
+
+Each read is clipped before its seeds are extracted.
+Its standard seeds are joined to the main index as usual, and its 9-mers,
+at every position, to the short index.
+The two lists of glue points are merged, sorted by read, and processed
+together by the machinery of Section~\ref{sec:align}.
+A target found through both indexes is a single target, and is counted
+once.
+The scoring is the same for all targets, with two settings:
+\begin{itemize}
+  \item \texttt{errCost} is always 4.
+        A mismatch near the end of a read is clipped if crossing it costs
+        more than the bases it gains.
+        With \texttt{errCost}=8, a mismatch at positions 5--8 or 15--18 of
+        a 22-base read would be clipped, leaving fewer than 18 aligned
+        bases.
+  \item A short target receives a bonus of one \texttt{errCost}.
+        A known micro-RNA is also present in the genome, so without a bonus
+        every read would be a tie.
+        A read extending well beyond the short target still scores better
+        on the genome.
+\end{itemize}
+
+\subsection{Minimal alignment and minimal score}
+\label{sec:short_minimum}
+
+Two separate limits apply to every alignment: \texttt{minAli} on the aligned
+length, and \texttt{minScore} on the score before any bonus.
+In an ordinary library both are 30, which leaves few false positives on the
+human genome but would reject every micro-RNA.
+In short-read mode, both are derived from the length $T$ of the indexed
+target.
+
+A random read matches over $m$ bases about $6T/4^m$ times, counting both
+strands and the three positions left when $m$ is two bases shorter than the
+read.
+The two limits are set to
+\[
+  m(T) = \max\left(12,\ \lceil \log_4 T \rceil + 3\right),
+\]
+which keeps this number below 0.1.
+For the short targets, $m(T)$ is 12 up to a total of 0.26\,Mb, enough for
+the human micro-RNA precursors, 13 up to 1\,Mb, and one more each time the
+length is multiplied by four.
+For the long targets the same formula gives 19 in human.
+
+The two limits differ only when the alignment contains errors.
+On a target with $m(T) = 12$, a 16-base read with one mismatch scores 12 and
+is accepted, whereas a 14-base read with one mismatch is long enough but
+scores 10, and is rejected.
+As usual, a value given on the command line overrides the computed one.
+
+\subsection{Merging identical reads}
+\label{sec:short_merge}
+
+In short-read mode, the clipped reads of each block are sorted, and
+identical reads are merged into one sequence with a multiplicity.
+This is an internal FASTC file, the format of Magic-BLAST in which the count
+follows a \texttt{\#} sign in the identifier.
+Each distinct sequence is aligned once, and all counts are weighted by the
+multiplicity.
+This makes the short-read mode faster than the analysis of an ordinary
+library of the same size.
+Merging is local to a block, because sorting a complete run would break the
+bounded-memory streaming of Section~\ref{sec:channels}.
+The original read names are lost, unless \texttt{--keepReadNames} is given,
+which disables merging.
+
+\subsection{Frequent unaligned reads}
+\label{sec:short_unaligned}
+
+Some sequences are read many times but align nowhere: edited micro-RNAs,
+contaminants, or RNAs absent from the reference.
+They are exported in \texttt{unaligned.fastc} if their count in the run
+reaches 100, a limit that can be changed with \texttt{--minUnaligned}.
+
+The limit must apply to the whole run, not to each block.
+A sequence present at 20 copies per million is expected about once in a
+block of 60{,}000 reads, and would never look frequent, although it is read
+400 times in a run of 20 million.
+All the distinct unaligned reads must therefore be kept until the end.
+
+They are handled by the \texttt{scratch} library, which stores arrays
+outside the memory of the program, in the file buffers of the operating
+system, and reaches the physical disk only if the system needs the memory.
+Each block appends its unaligned reads, already sorted and with their
+counts.
+At the end of the run the sorted lists are merged, the counts are added,
+and the limit is applied to the totals.
+
+\subsection{Measuring the noise: the mirror targets}
+\label{sec:short_mirror}
+
+The mirror of a target is its sequence reversed but not complemented.
+It has the length and the base composition of the true target, but no
+biological existence, so every read aligned on it is a chance match.
+Since both strands are searched, the complemented sequence is the same
+mirror, and one is enough.
+
+The mirrors of the short targets are indexed with 9-mers in a table of
+their own.
+They are searched together with the true targets, under the same limits and
+with the same bonus, since any difference would bias the comparison.
+Mirrors never appear in the gene counts.
+The number of reads they attract, compared with the true targets at each
+read length, measures the rate of false alignments directly in every run.
+
+Since the short index is small, the additional cost should be small.
+During development the mirrors are controlled by the parameter
+\texttt{--mirror}, off by default, so that the program can be profiled with
+and without them.
+
+The same idea applies to spliced reads.
+A GT-AG intron becomes GA-TG in the mirror of a genome, so every GT-AG
+intron found there is false.
+
+%% ===============================================================
 \section{Output formats}
 \label{sec:outputs}
 
@@ -1735,6 +1924,13 @@ The division is performed once and is not iterated to convergence.
 The two obvious alternatives are both biased: discarding ambiguous
 intervals penalises precisely those genes that overlap others, while
 crediting both claimants inflates both.
+
+\paragraph{Short targets.}
+A short target (Section~\ref{sec:short_targets}) is itself the feature to be
+counted, so its reads are counted directly rather than projected from the
+genome.
+A read matching several short targets equally well is shared between them
+in proportion to their unambiguous reads, or equally if they have none.
 
 \paragraph{Quality control for free.}
 The same partition yields the mapping-class fractions reported in
@@ -1978,16 +2174,21 @@ overridden on the command line when needed.
 \toprule
 Parameter & Default \\
 \midrule
-\texttt{errCost}         & 4 or 8, selected dynamically from the pilot data \\
+\texttt{errCost}         & 4 or 8, selected dynamically from the pilot data;
+                           4 in short-read mode \\
 \texttt{errRateMax}      & 12\,\% \\
 \texttt{bMax}            & 3\,Mb per block \\
 Index step               & 6 (genomes $>1$\,Mb) \\
 Alignment step (\texttt{iStep}) & \texttt{same} \\
 \texttt{seedLength}      & 16 (genomes $<1$\,Gb); 18 (human/mouse) \\
+Short-target seed        & 9, at every position (Section~\ref{sec:short_targets}) \\
+Short-read mode          & on if $>30$\,\% of the clipped pilot reads are
+                           below 30 bases \\
 \texttt{maxTargetRepeats}& 81 (Section~\ref{sec:multiplicity}) \\
 \texttt{wiggle\_step}    & 1 (small genomes); 10 (human/mouse) \\
-\texttt{minAli}          & 30 \\
-\texttt{minScore}        & 30 \\
+\texttt{minAli}          & 30; $m(T)$ in short-read mode (Section~\ref{sec:short_minimum}) \\
+\texttt{minScore}        & 30; $m(T)$ in short-read mode \\
+\texttt{minUnaligned}    & 100 copies in the run (Section~\ref{sec:short_unaligned}) \\
 \texttt{maxIntron}       & 1{,}000{,}000\,bases \\
 \bottomrule
 \end{tabular}

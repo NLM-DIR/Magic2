@@ -142,6 +142,8 @@ quality-control metrics.
   parameters required.
 \item Handles paired-end reads presented in separate files, or
   preferably in a single interleaved file.
+\item Recognises micro-RNA and other short-read libraries, and adapts to
+  them automatically (Section~\ref{sec:shortReads}).
 \item Exports alignments in SAM, BAM, Magic \code{.hits}, or tabular format.
 \item Adapts its parallelism to the available hardware--- no thread count
   parameter needed.
@@ -328,6 +330,23 @@ When \code{-I} is used (see below), values given on the command line
 can themselves be overridden run by run using optional column 3 of the run manifest file.
 \end{notebox}
 
+
+\subsubsection{The FASTC format}
+\label{sec:fastc}
+
+A FASTC file is a FASTA file in which each distinct sequence is given once.
+The number of times it was read follows the \code{\#} sign, at the end of
+the identifier:
+\begin{lstlisting}
+>seq1#4994
+TAGCTTATCAGACTGATGTTGA
+>seq2#37
+TGAGGTAGTAGGTTGTATAGTT
+\end{lstlisting}
+The two reads of a pair are written on the same line, separated by
+\code{><}.  Magic2 recognises the files named \code{.fastc} or
+\code{.fastc.gz}, aligns each sequence once, and takes the multiplicity
+into account in all the counts.  The format is shared with Magic-BLAST.
 
 % ---------------------------------------------------------------
 % NEW subsection 5.2  "Run manifest (-I)"
@@ -597,8 +616,10 @@ alignment runs against the same reference.
 \subsection{The target configuration file (\code{tConfig})}
 
 Create a plain-text configuration file with two tab-separated columns:
-a single-letter type code and a file path.  Multiple lines with the
-same type are allowed and merged. Example:
+a single-letter type code and a file path.  Upper-case codes declare the
+genome and the other long targets.  Lower-case codes declare optional
+short targets, such as micro-RNAs (Section~\ref{sec:shortTargets}).
+Multiple lines with the same type are allowed and merged. Example:
 
 \begin{lstlisting}
 cat > target.tConfig << EOF
@@ -607,6 +628,7 @@ M	genome.mitochondria.fasta.gz
 R	genome.rRNA.fasta.gz
 E       ERCC.fasta.gz
 E       DNA_spike_in.fasta
+m	miRNA.fasta.gz
 A	genome.annotation.gtf.gz
 EOF
 \end{lstlisting}
@@ -639,6 +661,10 @@ EOF
 \code{A} & Annotation
   & Gene annotation in GTF or GFF format, or a \code{.introns} file
     (see below). \\
+\code{a}--\code{z} & Short targets
+  & Micro-RNAs or other small RNAs, indexed in addition with 9-base
+    seeds, to recognise very short reads
+    (Section~\ref{sec:shortTargets}). \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -647,6 +673,47 @@ EOF
 \textbf{Note:} Chromosome names in \code{G} files must match those
 used in the \code{A} annotation file.
 \end{notebox}
+
+\subsubsection{Short targets (lower-case codes)}
+\label{sec:shortTargets}
+
+Micro-RNAs are about 22 bases long.  This is too short for the seeds used
+to search the genome, which are 18 bases long in human: a single mismatch
+is often enough to miss the read.  To analyse such data, declare the
+sequences you are interested in with a lower-case code:
+\begin{lstlisting}
+m	miRNA.fasta.gz
+t	tRNA.fasta.gz
+\end{lstlisting}
+
+Like all other targets, these sequences enter the main index.  In
+addition, they are indexed a second time with 9-base seeds.  This second
+index is searched only when Magic2 recognises that the reads are short
+(Section~\ref{sec:shortReads}), so the same index directory can be used
+for all your experiments.
+
+The choice of the short targets is yours.  They are not extracted from the
+annotation file, because small RNAs are described too differently from one
+GTF or GFF file to the next.
+
+\begin{itemize}
+\item Any lower-case letter may be used.  Each letter is counted as a
+  separate class in the quality-control metrics.
+\item Each sequence is reported in the gene counts under its own name, the
+  first word of its FASTA header.
+\item Sequences may be written with T or with U.
+\item Use a file limited to your species.  Public collections often mix all
+  species in a single file.
+\item Keep the short targets small, preferably below 1~Mb in total, because
+  in a larger set 9-base seeds match too often by chance.  The human
+  micro-RNA precursors amount to less than 0.2~Mb.
+\end{itemize}
+
+The total length of the short targets is checked before the index is
+built.  Above 8~Mb, Magic2 stops immediately with an error message.  The
+usual cause is a genome declared by mistake with a lower-case \code{g}.
+
+Adding or changing a short target requires building the index again.
 
 \subsubsection{Annotation file formats}
 
@@ -766,6 +833,48 @@ This is equivalent to passing \code{--genes --wiggles --wiggle\_ends --peaks}
 together.  See Sections~\ref{sec:genecounts}--\ref{sec:tss} for
 descriptions of each output type.
 
+\subsection{Short-read libraries (micro-RNA)}
+\label{sec:shortReads}
+
+Micro-RNAs are usually sequenced as 50-base reads, in which about 22 bases
+of RNA are followed by the adaptor.  The command is the same as for any
+other run:
+\begin{lstlisting}
+magic2 -x IDX.T2T -i miRNA_library.fastq.gz -o out --genes
+\end{lstlisting}
+
+The only preparation is to declare the short targets when the index is
+built (Section~\ref{sec:shortTargets}).  Magic2 then recognises the library
+by itself.  If, after removal of the adaptor, more than 30\% of the reads
+of the dry run are shorter than 30 bases, and if the index contains short
+targets, it switches to the short-read mode:
+
+\begin{itemize}
+\item Identical reads are merged and aligned only once, with their number
+  recorded.  A micro-RNA library is therefore faster to analyse than an
+  ordinary library of the same size.
+\item In addition to the usual search on all targets, the reads are
+  searched on the short targets with 9-base seeds.  Most reads with one
+  mismatch are then found.
+\item All the alignments of a read are compared with the same score.  A
+  short target receives a bonus equivalent to one mismatch, so a known
+  micro-RNA is preferred to the matching position on the genome.
+\item Shorter alignments are accepted, down to 12 bases when the short
+  targets total less than 0.25~Mb.  This minimum increases by one base each
+  time the total length is multiplied by four, to limit chance matches.
+\item The sequences read many times that do not align on any target are
+  exported (Section~\ref{sec:unaligned}).
+\end{itemize}
+
+\begin{notebox}
+\textbf{Note:} When identical reads are merged, their original names are
+lost.  As in the FASTC format (Section~\ref{sec:fastc}), the new name ends
+in \code{\#}\textit{n}, where \textit{n} is the number of reads merged, and
+SAM or BAM files contain a single record for the group.  Programs that count
+the records will then find too few reads.  Use \code{--keepReadNames} to
+prevent merging.
+\end{notebox}
+
 % ===============================================================
 \section{Output Files}
 % ===============================================================
@@ -872,9 +981,40 @@ A preliminary expression index is computed by subtracting the
 contribution of super-expressed genes (those capturing $>$1\% of all
 counts), which would otherwise distort comparisons.
 
+\textbf{Short targets:}
+Each sequence declared with a lower-case code has its own line in the
+table, giving the number of reads assigned to it.  A read matching several
+short sequences equally well, for example several copies of the same
+micro-RNA, is shared between them in proportion to their unambiguous
+reads, or equally if they have none.  In the totals of the run, each read
+is counted once, however many targets it matches.
+
+If the same micro-RNA is also a gene of the annotation file, it appears on
+two lines.  The line of the short target holds the reads of the micro-RNA
+itself; the line of the gene holds only the reads that align better on the
+genome, for example because they extend beyond the micro-RNA.
+
 Counts are exported in TSF format and can be merged across runs with
 the same utility used for intron tables. The merged file contains
 all the counts necessary to study differential expression.
+
+\subsection{Frequent unaligned short reads}
+\label{sec:unaligned}
+
+In a short-read library, some sequences are read many times and yet do not
+align on any target.  Most pipelines discard them silently.  Magic2 exports
+them, without their adaptor, in the file \code{unaligned.fastc}, the most
+frequent first.  They may be heavily edited micro-RNAs, sequences absent
+from the reference, or contaminants, and are worth examining.
+
+By default, a sequence is exported if it was read at least 100 times in the
+run.  Use \code{--minUnaligned} to choose another limit.
+
+The file is in FASTC format (Section~\ref{sec:fastc}) and can be given
+directly to Magic2, for example to search another index:
+\begin{lstlisting}
+magic2 -x IDX.other -i out/unaligned.fastc -o out_other
+\end{lstlisting}
 
 \subsection{Coverage plots}
 \label{sec:wiggles}
@@ -973,6 +1113,7 @@ Non\_compatible\_pairs  & Number and fraction of non-compatible aligned pairs. \
 Reads & Total number of raw reads, counting 2 reads per pair if applicable. \\
 Low\_entropy\_reads & Number of rejected reads with very low sequence complexity. \\
 Low\_entropy\_bases & Number of bases in those reads. \\
+Too\_short\_reads & Number of reads too short to be aligned after clipping the adaptors. \\
 Aligned\_reads & Number of aligned reads. \\
 Unaligned\_reads & Number of unaligned reads. \\
 Perfect\_reads & Number and fraction of fully and exactly aligned reads. \\
@@ -996,6 +1137,8 @@ Supported\_introns & Number of new and novel supported introns.\\
 Min\_read\_length & Minimal read length. \\
 Max\_read\_length & Maximal read length. \\
 Length\_distribution\_1\_5\_50\_95\_99\_mode\_av  & Read length distribution per quantile. \\
+Clipped\_length\_\allowbreak distribution\ldots & Read length distribution after clipping the adaptors. \\
+Aligned\_length\_\allowbreak distribution\ldots & Distribution of the aligned lengths. \\
 Reads\_Aligned\_once & Number and Fraction of all reads uniquely mapped. \\
 Reads\_multi\_aligned\_\_n & Number and Fraction of all reads mapped 2,3,4...10 times. \\
 Reads\_aligned\_several\_times & Number and Fraction of all reads mapped several times. \\
@@ -1004,6 +1147,10 @@ Bases\_aligned\_in\_class\_X & Number and Fraction of aligned bases per strand p
 \bottomrule
 \end{longtable}
 \end{center}
+
+The file \code{clippedLengthHistogram.tsf} gives the number of reads of
+each length after clipping.  A good micro-RNA library shows a sharp peak
+near 22 bases.
 
 All metrics are written in the output directory
 in the human-readable TSF-format
@@ -1097,6 +1244,9 @@ magic2 -x IDX -i reads.fastq.gz -o /tmp/magic2_test/
 \code{--wiggles}      & ---           & off      & Export coverage plots (BF/wiggle format). \\
 \code{--wiggle\_ends} & ---           & off      & Export transcription-start/end coverage tracks. \\
 \code{--wiggle\_step} & \textit{int}  & 10       & Coverage plot resolution in bases. \\
+\code{--keepReadNames} & ---          & off      & Do not merge identical short reads; keep their names. \\
+\code{--minUnaligned} & \textit{int}  & 100      & Short-read mode: minimal number of copies, in the run,
+                                                    of the sequences exported in \code{unaligned.fastc}. \\
 \bottomrule
 \end{longtable}
 \end{center}
@@ -1143,6 +1293,19 @@ magic2 -x IDX.hg38 \
 #   *.BF                 -- coverage wiggle tracks
 #   tss.tsf / tes.tsf    -- transcription start/end site tracks
 #   qc_metrics.tsf       -- quality-control summary
+\end{lstlisting}
+
+\subsection{Analysis of a micro-RNA library}
+
+\begin{lstlisting}
+# Declare the micro-RNAs in the target configuration file
+printf 'm\tmiRNA.fasta.gz\n' >> human.tConfig
+
+# Build the index once; it also serves all the other experiments
+magic2 --createIndex IDX.T2T -T human.tConfig
+
+# Align: the short-read mode is automatic
+magic2 -x IDX.T2T --srr SRR1234 -o mirna_out --genes
 \end{lstlisting}
 
 \subsection{Parallel processing of multiple SRA runs}
@@ -1200,6 +1363,12 @@ Very low alignment rate ($<$20\%)
   & Check that the correct genome was indexed.  For RNA-seq data,
     verify that the target includes the rRNA and mitochondria files.
     Possibly consider adding a viral or bacterial contamination fasta file. \\[4pt]
+
+Few reads aligned in a micro-RNA library
+  & Check that a lower-case code was declared in the tConfig file, a copy
+    of which is in the index directory.  Then check in
+    \code{runStats.tsf} that the adaptor was found; if not, provide it
+    with \code{--adaptor1}. \\[4pt]
 
 SRA download stalls or times out
   & Check your network connection to NCBI.  Use \code{--maxGB} to
