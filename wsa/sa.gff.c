@@ -16,9 +16,6 @@
 /* #define ARRAY_CHECK  */
 
 #include "sa.h"
-static char hardestComplementBase[] =	
- { 0, T_,A_,W_,C_,Y_,M_,H_,G_,K_,R_,D_,S_,B_,V_,N_,RS_,FS_ } ;
-
 
 /**************************************************************/
 /**************************************************************/
@@ -86,46 +83,6 @@ static int exonA1Order (const void *va, const void *vb)
 } /* exonMrnaOrder */
 
 /**************************************************************/
-/**************************************************************/
-
-static void exportSmallGenesFasta (PP *pp, int lastChrom)
-{
-  AC_HANDLE h = ac_new_handle () ;
-  DICT *dict = pp->bbG.dict ;
-  int ii, iMax = arrayMax (pp->smallGenes) ;
-  Array myDna = arrayCreate (1024, unsigned char) ;
-  ACEOUT ao = aceOutCreate (pp->indexName, "/smallGenes.fasta", TRUE, h) ;
-  
-  for (ii = 0 ; ii < iMax ; ii++)
-    {
-      GBX *up = arrayp (pp->smallGenes, ii, GBX) ;
-      int nn = up->a2 - up->a1 + 1 ;
-      unsigned char *cp ;
-      Array dna = 0 ; 
-      array (myDna, nn, unsigned char) = 0 ; // make room
-      arr (myDna, nn, unsigned char) = 0 ;
-      arrayMax (myDna) = nn ;
-      dna = array (pp->bbG.dnas, up->chrom, Array) ;
-      if (dna)
-	{
-	  if (up->strand == 0x0)
-	    {
-	      cp = arrp (dna, up->a1 - 1, unsigned char) ;
-	      for (int j = 0 ; j < nn ; j++)
-		arr (myDna, j, unsigned char) = dnaDecodeChar[(int)cp[j]] ;
-	    }
-	  else
-	    {
-	      cp = arrp (dna, up->a2 - 1, unsigned char) ;
-	      for (int j = 0 ; j < nn ; j++)
-		arr (myDna, j, unsigned char) = dnaDecodeChar[(int)hardestComplementBase[(int)cp[-j]]] ;
-	    }
-	  aceOutf (ao, ">%s\n%s\n", dictName (dict, up->chrom), arrp (myDna, 0, unsigned char)) ;
-	}
-    }
-  ac_free (h) ;
-} /* exportSmallGenesFasta */
-
 /**************************************************************/
 
 static void exportLongRnasFasta (PP *pp)
@@ -247,10 +204,11 @@ void saGffBinaryParser (PP *pp)
 	      vp = bigArrayp (chromBoxes, bigArrayMax (chromBoxes), GBX) ;
 	      *vp = *up ;
 	      gCo = arrayp (pp->geneCoords, up->gene, GBX) ;
+	      if (gCo->a1 && gCo->chrom != up->chrom)
+		continue ; /* same gene name on several chromosomes, i.e. PAR genes of X and Y, only report the first position */
 	      gCo->gene = up->gene ; gCo->chrom = up->chrom ;
 	      gCo->a1 = (! gCo->a1 || up->a1 < gCo->a1) ? up->a1 : gCo->a1 ;
-	      gCo->a2 = up->a2 > gCo->a2 ? up->a1 : gCo->a2 ;
-	      chrom++ ;
+	      gCo->a2 = up->a2 > gCo->a2 ? up->a2 : gCo->a2 ;
 	    }
 	}
     }
@@ -282,7 +240,7 @@ static int refineGeneExons (Array bb, Array aa, KEYSET borders)
       
   for (ii = bMax = 0, up = arrp (aa, 0, GBX) ; ii < aMax ; ii++, up++)
     {
-      for (n = 1, jj = ii + 1, vp = up + 1 ; jj < aMax && vp->gene == up->gene ; jj++, vp++)
+      for (n = 1, jj = ii + 1, vp = up + 1 ; jj < aMax && vp->gene == up->gene && vp->chrom == up->chrom ; jj++, vp++)
 	n++ ;
       if (n == 1) /* export */
 	{
@@ -323,7 +281,7 @@ static int refineGeneExons (Array bb, Array aa, KEYSET borders)
   for (ii = kk = 0, up = wp = arrp (bb, 0, GBX) ; ii < bMax ; ii++, up++)
     {
       char bestFlag = up->flag ;
-      for (n = 1, jj = ii + 1, vp = up + 1 ; jj < bMax && vp->gene == up->gene && vp->a1 == up->a1 && vp->a2 == up->a2 ; vp++, jj++)
+      for (n = 1, jj = ii + 1, vp = up + 1 ; jj < bMax && vp->gene == up->gene && vp->chrom == up->chrom && vp->a1 == up->a1 && vp->a2 == up->a2 ; vp++, jj++)
 	{
 	  n++ ;
 	  if (vp->flag > bestFlag) bestFlag = vp->flag ;
@@ -469,14 +427,13 @@ static int refineGeneBoxes (Array bb, Array aa, KEYSET borders)
 
 /**************************************************************/
 /* Identify exons, mRNA genes, introns
- * Identify small exons from snRNA snoRNA miRNA...
- * Extract their dna and create an index with seedlength 9
+ * The small RNAs, snRNA snoRNA miRNA..., are parsed but not used
  */
 long int saGffParser (PP *pp, TC *tc)
 {
   AC_HANDLE h = ac_new_handle () ;
   ACEIN ai = aceInCreate (tc->fileName, 0, h) ;
-  long int nnE = 0, nnI = 0, nnGE = 0, nnME = 0, nnB = 0, nnSE = 0, nnLR = 0 ;
+  long int nnE = 0, nnI = 0, nnGE = 0, nnME = 0, nnB = 0, nnLR = 0 ;
   int chrom = 0, gene = 0, mrna = 0 ;
   int a1, a2 ;
   int line = 0 ;
@@ -488,7 +445,6 @@ long int saGffParser (PP *pp, TC *tc)
   DICT *chromDict = bbG->dict ;
   DICT *geneDict = pp->geneDict ;
   DICT *mrnaDict = pp->mrnaDict ;
-  Array smallGenes = 0 ;
   //  Array longRnas = 0 ;
   Array geneExons = 0 ;
   Array geneBoxes = 0 ;
@@ -517,8 +473,6 @@ long int saGffParser (PP *pp, TC *tc)
   geneBoxes2 = arrayHandleCreate (100000, GBX, h) ;
   mrnaExons = arrayHandleCreate (100000, GBX, h) ;
 
-  smallGenes = pp->smallGenes = arrayHandleCreate (100000, GBX, pp->h) ;
-  pp->smallGenesDict = dictHandleCreate (1 << 15, pp->h) ;
   // longRnas = pp->longRnas = arrayHandleCreate (100000, GBX, pp->h) ;
   pp->longRnasDict = dictHandleCreate (1 << 15, pp->h) ;
   if (1)
@@ -550,7 +504,6 @@ long int saGffParser (PP *pp, TC *tc)
   if (isIntrons)
     return saIntronParser (pp, tc) ;
   
-  int lastChrom = dictMax (bbG->dict) ;
   nnI = bigArrayMax (pp->knownIntrons) ;
     
   aceInSpecial (ai, "\n") ;
@@ -670,7 +623,7 @@ long int saGffParser (PP *pp, TC *tc)
 	  if (cq)
 	    {
 	      AC_HANDLE h1 = ac_new_handle () ;
-	      ACEIN aj = aceInCreateFromText (cq + 8, 0, h1) ;
+	      ACEIN aj = aceInCreateFromText (cq + 13, 0, h1) ;
 	      aceInCard (aj) ;
 	      char *cr = aceInWord (aj) ;
 	      if (cr)
@@ -772,39 +725,9 @@ long int saGffParser (PP *pp, TC *tc)
 	}
 
       if (type == 3)
-	{ /* register the small exons */
-	  if (gene && mrna)
-	    {
-	      int small = 0 ;     /* s. for small genes */
-	      char *cp = hprintf (h, "s.%s|%s|%s", dictName(mrnaDict, mrna), myType, dictName(geneDict, gene)) ;
-	      dictAdd (bbG->dict, cp, &small) ;
-	      int da = a2 - a1 ; da = da > 0 ? da  : -da ;
-	      Array smallDna = arrayHandleCreate (da+1, unsigned char, bbG->h) ;
-	      array (smallDna, da, unsigned char) = 0 ; // make room
-	      arrayMax (smallDna) = da ;
-	      Array gDna = array (pp->bbG.dnas, chrom, Array) ;
-	      if (a1 < a2)
-		memcpy (arrp (smallDna, 0, unsigned char), arrp (gDna, a1-1, unsigned char), da) ;
-	      else
-		memcpy (arrp(smallDna, 0, unsigned char), arrp (gDna, a2-1, unsigned char), da) ;
-	      Array smallDnaR = arrayHandleCopy (smallDna, bbG->h) ;
-	      reverseComplement (smallDnaR) ;
-	      if (a1 < a2)
-		{
-		  array (pp->bbG.dnas, small, Array) = smallDna ;
-		}
-	      else
-		{
-		  array (pp->bbG.dnas, small, Array) = smallDnaR ;
-		}
-	      GBX *up = arrayp (smallGenes, nnSE++, GBX) ;
-	      up->gene = small ;
-	      up->strand = 0 ;
-	      up->flag = 2 ;   /* exon : CDS | UTR, not yet determined */
-	      up->chrom = small ;
-	      up->a1 = 1 ;
-	      up->a2 = da ;
-	    }
+	{ /* small RNA, recognized but not used
+	   * the short targets are now provided by the user as fasta files, using lower-case classes in the -T tConfig file
+	   */
 	  continue ;
 	}
       
@@ -854,7 +777,7 @@ long int saGffParser (PP *pp, TC *tc)
 	  {
 	    GBX *vpLast = up ;
 	    int n = 0 ;
-	    for (vp = up + 1, jj = ii + 1 ; jj < nnME && vp->gene == up->gene && vp->mrna == up->mrna && vp->strand == up->strand ; vp++, jj++) 
+	    for (vp = up + 1, jj = ii + 1 ; jj < nnME && vp->gene == up->gene && vp->mrna == up->mrna && vp->chrom == up->chrom ; vp++, jj++) /* chrom includes the strand */
 	      {
 		int chrom = up->chrom ;
 		int a1 = vpLast->a2 + 1 ;
@@ -940,6 +863,16 @@ long int saGffParser (PP *pp, TC *tc)
   
   if (nnGE) /* refine the CDS/exons/introns segments, one gene at a time */
     {
+      /* cumulate the exons of all the annotation files, because geneBoxes.sortali is rewritten for each file
+       * work on a copy, because refineGeneExons modifies the exons
+       */
+      if (! pp->geneExons)
+	pp->geneExons = arrayHandleCreate (nnGE, GBX, pp->h) ;
+      for (int ii = 0, jj = arrayMax (pp->geneExons) ; ii < nnGE ; ii++)
+	array (pp->geneExons, jj++, GBX) = arr (geneExons, ii, GBX) ;
+      ac_free (geneExons) ;
+      geneExons = arrayHandleCopy (pp->geneExons, h) ;
+
       nnB = refineGeneExons (geneBoxes, geneExons, borders) ;  /* create clean gene saucisson */
       nnB = refineGeneBoxes (geneBoxes2, geneBoxes, borders) ; /* create geneome wide clean saucisson */
       
@@ -974,8 +907,6 @@ long int saGffParser (PP *pp, TC *tc)
       fprintf (stderr, "saGffParser exported %d mrna identifiers\n", dictMax (mrnaDict)) ;
     }
 
-  if (nnSE > 64)
-    exportSmallGenesFasta (pp, lastChrom) ; // create pp->indexName/smallGenes.fasta.fz
   if (nnLR > 8)
     exportLongRnasFasta (pp) ; // create pp->indexName/smallGenes.fasta.fz
 
@@ -1000,7 +931,7 @@ long int saIntronParser (PP *pp, TC *tc)
   GBX *up ;
   DICT *badChromDict = dictHandleCreate (256, h) ;
   
-  if (pp->seedLength < 16)
+  if (pp->seedLength && pp->seedLength < 16)
     messcrash ("\nSorry, to study the introns defined in file %s,\n the seed length must be at least 16, not %d\n"
 	       , aceInFileName (ai)
 	       , pp->seedLength

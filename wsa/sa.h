@@ -30,7 +30,7 @@
 /* Examples:  sortalign -h */
 
 /* edit the version only if you edit the way the index is constructed */ 
-#define INDEXVERSION "2026_12_02"
+#define INDEXVERSION "2026_12_30b"
 
 /***********************************************************************************/
 
@@ -55,6 +55,8 @@
 
 /* Short reads, i.e. micro-RNAs, see section 13 of magic2_architecture.tex */
 #define SHORTSEEDLENGTH 9           /* seed length of the short targets */
+#define SMALLCLASSMAX (0x1 << 23)   /* 8 Mb, a target class, except G, is small if its cumulated length does not exceed this limit */
+#define SMALLCLASSCOPIES 10         /* in a small class, a repeated seed is never masked, we keep its first copies */
 #define SHORTTARGETMAX (0x1 << 23)  /* 8 Mb, max cumulated length of the short targets, fatal above */
 #define SHORTREADLENGTH 30          /* the short-read mode is set if more than SHORTREADPERCENT */
 #define SHORTREADPERCENT 30         /* percent of the clipped reads are shorter than SHORTREADLENGTH */
@@ -367,6 +369,7 @@ typedef struct pStruct {
   Array confirmedSLs ;
   Array confirmedIntrons ;
   Array doubleIntrons ;
+  Array geneExons ;    /* GBX, cumulates the exons of all the annotation files while creating the index */
   Array smallGenes ;  /* to be removed */
   Array longRnas ;    /* to be removed */
   long int nrIntronSupports[4] ;
@@ -376,7 +379,8 @@ typedef struct pStruct {
   BOOL exportSamSequence, exportSamQuality, qualityFactors ;
   BOOL strand, antiStrand ;
   BOOL isDna, isRna ;
-  int bonus[256] ;
+  int bonus[256] ;        /* class bonus, in units of errCost, set in saTargetClassInit */
+  BOOL smallClass[256] ;  /* TRUE if the class is small, set in saTargetClassInit */
   DICT *runDict ;
   DICT *targetClassDict ;
   DICT *geneDict ;
@@ -635,6 +639,7 @@ int saSupportedIntrons (const PP *pp, int run) ;
 /* sa.targetIndex.c */
 Array saTargetParseConfig (PP *pp) ;
 void saTargetIndexCreate (PP *pp) ;
+void saTargetClassInit (PP *pp, const BB *bbG, BOOL show) ;
 void saTargetIndexGenomeParser (const void *vp) ;
 void saDictMapRead (DICT *dict, const char *fNam) ;
 void saDictMapWrite (DICT *dict, const char *fNam) ;

@@ -13,6 +13,7 @@
  * into SraParse structures
  */
 
+#include <unistd.h>    /* dup, STDIN_FILENO */
 #include "sa.h"
 #include <stdint.h>
 
@@ -504,7 +505,10 @@ static int saParseFastac (const PP *pp, RC *rc)
 
   t1 = clock () ;
 
-  file = gzopen (fileName1, "r") ;
+  if (! strcmp (fileName1, "-"))   /* -i - : read from a pipe, gzread recognizes if the data are compressed */
+    file = gzdopen (dup (STDIN_FILENO), "r") ;
+  else
+    file = gzopen (fileName1, "r") ;
   if (! file)
     messcrash ("\ncannot gzopen target file %s", fileName1) ;
 
@@ -908,7 +912,7 @@ void saParse (const PP *pp, RC *rc)
   DnaFormat format = rc->format ;
   int nPuts = 0 ;
   
-  if (format == SRA ||  pp->sraCaching)
+  if (format == SRA || (pp->sraCaching && strcmp (rc->fileName1, "-")))
     nPuts = sraSequenceParser (pp, rc, 0, 0, 0) ;
   else if (!rc->fileName2)
     nPuts = saParseFastac (pp, rc) ;

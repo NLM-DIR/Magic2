@@ -208,19 +208,30 @@ Array saConfigGetRuns (PP *pp, Array runStats, int *nRunsToDop)
 	 *  all names must be loaded at once, otherwise we may have a deadlock
 	 *  because the agents needing genome parser completion are not yet launched 
 	 */
-      char *buf = strnew (pp->inFileName, pp->h) ;
+      char *buf = hprintf (pp->h, "%s,", pp->inFileName) ; /* add a terminal coma */
       char *cp, *cq, *cr, *cs ;
       int run = 0 ;
-      char *filName2 = 0 ;
+      BOOL hasPipe = FALSE ;
       if (! pp->runName)
 	pp->runName = "runX" ;
       *nRunsToDop += dictAdd (pp->runDict, pp->runName, &run) ;
-      cp = buf ; *(cp + strlen (cp)) = ',' ;
+      cp = buf ;
       while ((cq = strchr (cp, ',')))
 	{
+	  char *filName2 = 0 ;   /* reset for each file, otherwise in -i a+b,c   file c would be paired to b */
+	  BOOL isPipe = FALSE ;
+
 	  *cq = 0 ;
 	  if (! *cp)
-	    continue ;
+	    { cp = cq + 1 ; continue ; }
+	  if (*cp == '-' && (! cp[1] || cp[1] == '+'))  /* -i - : read from a pipe */
+	    {
+	      if (cp[1])
+		saUsage ("Sorry, -i - cannot be paired to a second file, please interleave the reads and use --interleaved", 0, 0) ;
+	      if (hasPipe)
+		saUsage ("Sorry, the pipe -i - can only be read once", 0, 0) ;
+	      isPipe = hasPipe = TRUE ;
+	    }
 	  cs = strchr (cp, '+') ;
 	  if (cs)
 	    {
@@ -257,12 +268,17 @@ Array saConfigGetRuns (PP *pp, Array runStats, int *nRunsToDop)
 	  else if (! strncmp (rc->fileName1, "DRR", 3)) rc->format = SRA ;
 	  else if (! strncmp (rc->fileName1, "ERR", 3)) rc->format = SRA ;
 	  
-	  /* user can override the defaults */
-	  if (pp->raw) rc->format = RAW ;
-	  if (pp->fasta) rc->format = FASTA ;
-	  if (pp->fastq) rc->format = FASTQ ;
-	  if (pp->fastc) rc->format = FASTC ;
-	  if (pp->sra) rc->format = SRA ;
+	  /* user can override the defaults
+	   * but if SRR123 is not a local file, it remains an SRA run, and --fastq just means: cache the quality factors
+	   */
+	  if (isPipe || rc->format != SRA || filName (rc->fileName1, 0, "r"))
+	    {
+	      if (pp->raw) rc->format = RAW ;
+	      if (pp->fasta) rc->format = FASTA ;
+	      if (pp->fastq) rc->format = FASTQ ;
+	      if (pp->fastc) rc->format = FASTC ;
+	    }
+	  if (pp->sra && ! isPipe) rc->format = SRA ;
 
 	  if (pp->isRna) /* user imposed */
 	    {
@@ -275,7 +291,10 @@ Array saConfigGetRuns (PP *pp, Array runStats, int *nRunsToDop)
 	      saSetGetAdaptors (2, &isRna, 0, rc->run, 0, 0) ;
 	    }
 
-	  if (pp->sraCaching || rc->format == SRA)  /* check in the cache */
+	  if (isPipe)
+	    { /* nothing to check, the file name stays - */
+	    }
+	  else if (pp->sraCaching || rc->format == SRA)  /* check in the cache */
 	    {
 	    }
 	  else

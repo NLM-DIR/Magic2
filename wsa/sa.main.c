@@ -1703,7 +1703,7 @@ void saUsage (char *message, int argc, const char **argv)
 	       "// (--snp : not yet ready) Report candidate SNP counts (substitutions and short indels)\n"
 	       "// STEPPING\n"
 	       "// --step <int>, take a seed every <int> base\n"
-	       "//   while createIndex, the default is 2, a larger step (4 or 6) gives a smaller index and accelerates the code\n"
+	       "//   while createIndex, the default is 2 for targets < 1Mb, 4 for larger targets, 6 would accelerate the code\n"
 	       "//      an odd value is raised to the next even value\n"
 	       "//   while analysing the reads, the default is the step of the index. --step 1 would increase sensitivity\n"
 	       "//\n"
@@ -2226,7 +2226,7 @@ int main (int argc, const char *argv[])
 	messcrash ("\nCannot create or cannot write in the SRA cache directory ./SRA") ;
     }
   else
-    p.fastq = p.split_pairs = FALSE ;
+    p.split_pairs = FALSE ;  /* do not reset p.fastq, it gives the format of the local files, the SRA parser ignores it if we do not cache */
 
 
   /* action options ***/
@@ -2521,21 +2521,6 @@ int main (int argc, const char *argv[])
     messcrash ("\nFATAL ERROR Sorry, on the command line {-i] [-I] there was no file to be analyzed") ;
   n = dictMax (p.runDict) + 1 ;
   
-  /* Set bonus for over represented sequences
-   * For all classes with positive bonus
-   *   Their seeds are scanned with step 1
-   *   Bad idea abandonned: Their are masked out of the other target classes
-   */
-  p.bonus['M'] = 1 ; /* mitochondria */
-  p.bonus['C'] = 1 ; /* chloroplast */
-  p.bonus['R'] = 2 ; /* rRNA */
-  p.bonus['D'] = 2 ; /* DNA spikeIns */
-  p.bonus['E'] = 2 ; /* ERCC spikeIns */
-  p.bonus['T'] = 2 ; /* Transposons */
-  p.bonus['B'] = -3 ; /* Bacteria */
-  p.bonus['V'] = -3 ; /* Virus */
-
-
   /******************** launch the multiprocessing ***************************************/
 
   wego_max_threads (maxThreads) ;
@@ -2615,6 +2600,7 @@ int main (int argc, const char *argv[])
       
       /* wait untill the genome is ready */
       channelGet (p.gmChan, &p.bbG, BB) ;
+      saTargetClassInit (&p, &p.bbG, FALSE) ; /* set the class bonus before we launch the aligners */
       p.genomeLength = p.bbG.genomeLength ;
       nTargets = p.bbG.dnas ? arrayMax (p.bbG.dnas) - 1 : 0 ; /* count now, the genome is released before the end */
 

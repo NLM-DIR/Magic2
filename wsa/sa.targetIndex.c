@@ -323,7 +323,81 @@ static void storeTargetIndex (PP *pp, int tStep)
 } /* storeTargetIndex */
 
 /**************************************************************/
+/* Automatic properties of the target classes, they only depend on the letter and on the cumulated length of the class
+ * Called while creating the index and again before aligning, no parameter is needed.
+ *
+ * A class is small if it does not exceed SMALLCLASSMAX = 8 Mb. The genome G is never small.
+ *   A small class is a set of examplars: rRNA, repeats, spike-ins, micro-RNA...
+ *   its seeds are never masked, see GenomeAddSkips
+ *
+ * The bonus corrects the competition with the many degenerate copies present in the genome
+ * It is given in units of errCost
+ *   G        :  0
+ *   B V      : -3   contaminants: Bacteria, Virus
+ *   M C      :  1   Mitochondria, Chloroplast
+ *   a-z      :  1   short targets
+ *   other    :  2   if the class is small, whatever the letter, otherwise 0
+ */
+void saTargetClassInit (PP *pp, const BB *bbG, BOOL show)
+{
+  long int ln[256] ;
+  int nn[256] ;
 
+  memset (ln, 0, sizeof (ln)) ;
+  memset (nn, 0, sizeof (nn)) ;
+  for (int ii = 1 ; ii <= dictMax (bbG->dict) && ii < arrayMax (bbG->dnas) ; ii++)
+    {
+      int tc = *(const unsigned char *) dictName (bbG->dict, ii) ;
+      Array dna = arr (bbG->dnas, ii, Array) ;
+      if (dna)
+	{ nn[tc]++ ; ln[tc] += arrayMax (dna) ; }
+    }
+
+  if (show)
+    fprintf (stderr, "\n# Target class\tSequences\tBases\tSize\tBonus (x errCost)\n") ;
+  for (int tc = 0 ; tc < 256 ; tc++)
+    {
+      BOOL isSmall = (nn[tc] && tc != 'G' && ln[tc] <= SMALLCLASSMAX) ? TRUE : FALSE ;
+
+      pp->smallClass[tc] = isSmall ;
+      switch (tc)
+	{
+	case 'G':
+	  pp->bonus[tc] = 0 ;
+	  break ;
+	case 'B':
+	case 'V':
+	  pp->bonus[tc] = -3 ;
+	  break ;
+	case 'M':
+	case 'C':
+	  pp->bonus[tc] = 1 ;
+	  break ;
+	default:
+	  if (tc >= 'a' && tc <= 'z')
+	    pp->bonus[tc] = 1 ;
+	  else
+	    pp->bonus[tc] = isSmall ? 2 : 0 ;
+	  break ;
+	}
+      if (show && nn[tc])
+	fprintf (stderr, "%c\t%d\t%ld\t%s\t%d\n", tc, nn[tc], ln[tc], isSmall ? "small" : "large", pp->bonus[tc]) ;
+    }
+} /* saTargetClassInit */
+
+/**************************************************************/
+/* Limit the number of copies of the repeated seeds, then add the skips
+ *
+ * The copies are counted separately in each class, otherwise the rRNA examplars
+ * would be masked by the many copies of the rRNA present in the genome
+ *   large class : a seed with over maxTargetRepeats copies is masked
+ *   small class : a seed is never masked, but we only keep its first SMALLCLASSCOPIES copies.
+ *       The seeds are sorted by target, hence successive seeds of a read select the same targets
+ *   contaminants (B, V, negative bonus) : in addition, they lose all the seeds masked in the genome
+ *       or present in a class with a positive bonus, since bacterial sequences are often contaminated by human repeats
+ *
+ * The number of copies is stored in cw->intron and used as a weight by the aligner
+ */
 static BigArray GenomeAddSkips (const PP *pp, BigArray cws, BB *bb, int kk)
 {
   long int iMax ; 
@@ -345,79 +419,82 @@ static BigArray GenomeAddSkips (const PP *pp, BigArray cws, BB *bb, int kk)
   /* remove highly repeated words and register number of repeats */
   if (bigArrayMax (cws))
     {
-      char bonus[256] ;
       long int ks[21], cumul = 0 ;
+      int cnt[256], seen[256] ;
+      int keep = maxRepeats < SMALLCLASSCOPIES ? maxRepeats : SMALLCLASSCOPIES ;
+      int tcMax = dictMax (pp->bbG.dict) + 1 ;
+      unsigned char *tcs = halloc (tcMax, 0) ; /* class of each target */
+      
+      for (int ii = 1 ; ii < tcMax ; ii++)
+	tcs[ii] = *(const unsigned char *) dictName (pp->bbG.dict, ii) ;
       up = bigArrp (cws, 0, CW) ;
       vp = bigArrp (cws, 0, CW) ; jj = 0 ;
 
-      for (i = 0 ; i < 256 ; i++)
-	{
-	  if (pp->bonus[i] > 0)
-	    bonus[i] = 1 ;
-	  else if (pp->bonus[i] < 0)
-	    bonus[i] = -1 ;
-	  else
-	    bonus[i] = 0 ;
-	}
       iMax = bigArrayMax (cws) ;
       upMax = up + iMax ;
       memset (ks, 0, sizeof(ks)) ;
       for (i = 0 ; i < iMax ; up++, i++)
 	{
-	  /* int tc = *dictName(pp->bbG.dict,up->nam >> 2) ; */
-	  int m, n = 0, nI = 0, nR = 0, nG = 0, nB = 0 ;
+	  int m, n = 0, nPlus = 0 ;
 	  wp = up ;
 	  while (wp < upMax && wp->seed == up->seed)
 	    wp++ ;
 	  n = wp - up ;
+	  if (n == 1) /* unique seed, the most frequent case */
+	    {
+	      if (!(up->intron & intronMask))
+		up->intron = 1 ;
+	      if (vp < up)
+		*vp = *up ;
+	      jj++ ; vp++ ;
+	      ks[1]++ ;
+	      continue ;
+	    }
+	  
+	  /* count the copies in each class */
+	  for (wp = up, m = 0 ; m < n ; wp++, m++)
+	    {
+	      int tc = tcs[wp->nam >> CW_SHIFT] ;
+	      cnt[tc] = seen[tc] = 0 ;
+	    }
+	  cnt['G'] = 0 ;
+	  for (wp = up, m = 0 ; m < n ; wp++, m++)
+	    cnt[tcs[wp->nam >> CW_SHIFT]]++ ;
+	  /* number of copies kept in the classes with a positive bonus */
+	  for (wp = up, m = 0 ; m < n ; wp++, m++)
+	    {
+	      int tc = tcs[wp->nam >> CW_SHIFT] ;
+	      if (pp->bonus[tc] > 0 && ++seen[tc] <= (pp->smallClass[tc] ? keep : maxRepeats))
+		nPlus++ ;
+	    }
 	  
 	  for (wp = up, m = 0 ; m < n ; wp++, m++)
-	    {
-	      int tc = *dictName(pp->bbG.dict,wp->nam >> 2) ;
-	      switch ((int)bonus[(int)tc])
-		{
-		case 0: /*  Genome */
-		  nG++ ;
-		  break ;
-		case 1: // rrna, mito, chloro, transposons
-		  nR++ ;
-		  break ;
-		case -1: // Bacteria
-		  nB++ ;
-		  break ;
-		}
-	      nI += ((wp->intron & intronMask) ? 1 : 0) ;
-	    }
-
+	    seen[tcs[wp->nam >> CW_SHIFT]] = 0 ;
 	  for (wp = up, m = 0 ; m < n ; wp++, m++)
 	    {
+	      int tc = tcs[wp->nam >> CW_SHIFT] ;
+	      int nc = cnt[tc] ;
 	      BOOL ok = TRUE ;
-	      int tc = *dictName(pp->bbG.dict,wp->nam >> 2) ;
-	      
-	      switch ((int)bonus[(int)tc])
-		{
-		case 0: // Genome
-		  if (nG > maxRepeats) ok = FALSE ; // to maks mito/ribo in genome : use if (nR || nG > maxRepeats) ok = FALSE ;
-		  if (ok && !(wp->intron & intronMask))
-		    wp->intron = nR + nG ;
-		  break ;
-		case 1: // // rrna, mito, chloro, transposons
-		  if (nR > maxRepeats) ok = FALSE ;
-		  if (ok && !(wp->intron & intronMask))
-		    wp->intron = nR ;
-		  break ;
-		case -1: // Bacteria
-		  if (nR || nG + nB > maxRepeats) ok = FALSE ;
-		  if (ok && !(wp->intron & intronMask))
-		    wp->intron = nR + nG + nB ;
-		  break ;
-		}
 
-	      if (0 && nI < maxRepeats && (wp->intron & intronMask))
-		ok = TRUE ;
-	      
+	      if (pp->smallClass[tc])
+		{
+		  if (++seen[tc] > keep) ok = FALSE ;
+		  if (nc > keep) nc = keep ;
+		}
+	      else if (nc > maxRepeats)
+		ok = FALSE ;
+	      if (pp->bonus[tc] < 0)
+		{
+		  if (nPlus || cnt['G'] > maxRepeats) ok = FALSE ;
+		  nc += cnt['G'] ;
+		}
+	      else if (pp->bonus[tc] == 0)
+		nc += nPlus ;      /* down weight the genomic imitations of the examplars */
+
 	      if (ok)
 		{
+		  if (!(wp->intron & intronMask))
+		    wp->intron = nc < maxRepeats ? nc : maxRepeats ; /* the aligner drops the seeds above maxRepeats */
 		  if (vp < wp)
 		    *vp = *wp ;
 		  jj++ ; vp++ ;
@@ -429,6 +506,7 @@ static BigArray GenomeAddSkips (const PP *pp, BigArray cws, BB *bb, int kk)
 	  ks[n]++ ;
 	}
       bigArrayMax (cws) = jj ;
+      ac_free (tcs) ;
 
       if (0)
 	{
@@ -644,7 +722,6 @@ static long int saTargetIndexCreateDo (PP *pp)
     {
       tc = arrayp (tArray, nn, TC) ;
       RC rc ;
-      int step ;
 
       /* we need to parse the genome before the annotations */
       if (tc->targetClass == 'A')
@@ -656,11 +733,6 @@ static long int saTargetIndexCreateDo (PP *pp)
       rc.format = tc->format ;
       rc.run = nn + 1 ;
       saParseTarget (pp, tc, bbG) ;
-      step = (bbG->length < 1<<20) ? 2 : 4 ;
-      if (pp->tStep)
-	step = pp->tStep ;
-      if (step > pp->tStep)
-	pp->tStep = step ;
       if (0)
 	{
 	  int mem = 0, mx = 0 ; /* megaBytes */
@@ -670,7 +742,21 @@ static long int saTargetIndexCreateDo (PP *pp)
 	}
     }
   bbG->lastBigSeq = arrayMax (bbG->dnas) ;
-  /* parse the annotations, this will create the smallGenes targets */
+
+  if (! pp->tStep)
+    { /* default step, it depends on the cumulated length of all the targets */
+      long int ln = 0 ;
+      for (int ii = 1 ; ii < arrayMax (bbG->dnas) ; ii++)
+	{
+	  Array dna = arr (bbG->dnas, ii, Array) ;
+	  ln += dna ? arrayMax (dna) : 0 ;
+	}
+      pp->tStep = (ln < 1<<20) ? 2 : 4 ;
+    }
+  /* automatic properties of the target classes */
+  saTargetClassInit (pp, bbG, TRUE) ;
+
+  /* parse the annotations */
   for (int nn = 0 ; nn < nMax ; nn++)
     {
       tc = arrayp (tArray, nn, TC) ;

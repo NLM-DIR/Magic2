@@ -343,7 +343,7 @@ static void pkMakeShiftedNonStrandedPeaks (PK *pk)
 	    {
 	      cpF = hprintf (h2, "tmp/WIGGLEGROUP/%s/%s.%s.u.f.az", rNam, rNam, chrom) ;
 	      cpR = hprintf (h2, "tmp/WIGGLEGROUP/%s/%s.%s.u.r.az", rNam, rNam, chrom) ;
-	      ok = filCheckName (cpF, 0, "r") ;
+	      ok = filCheckName (cpF, 0, "r") && filCheckName (cpR, 0, "r") ;
 	    }
 
 	  char *fNamPk = hprintf (h2, "tmp/Peaks.%d/%s/%s.%s.u.nsShifted.peaks", minCover, rNam, rNam, chrom) ;
@@ -383,11 +383,10 @@ static void pkMakePeaks (PK *pk)
     {
       const char *rNam = ac_table_printable (tt,ir,0,"x") ;
       
-      BOOL ok = TRUE ;
       for (int ifr = 0 ; ifr < 2 ; ifr++)
 	{
 	  char *fr = ifr ? "r" : "f" ;
-	  for (int iChrom = 1 ; ok && iChrom <= dictMax (pk->chromDict) ; iChrom++)
+	  for (int iChrom = 1 ; iChrom <= dictMax (pk->chromDict) ; iChrom++)
 	    {
 	      const char *chrom = dictName (pk->chromDict, iChrom) ;
 	      
@@ -395,14 +394,13 @@ static void pkMakePeaks (PK *pk)
 	      char *cpF = hprintf (h2, "tmp/SA/%s/wiggles/%s.%s.u.%s.az", rNam, rNam, chrom, fr) ;
 
 	      char *fNamPk = hprintf (h2, "%s/%s.%s.u.%s.peaks", pk->outFileName, rNam, chrom, fr) ;
-	      ok = filCheckName (cpF, 0, "r") ;
-	      if (ok)
+	      if (filCheckName (cpF, 0, "r")) /* a chromosome may have no coverage, hence no file */
 		{
 		  WIG wig = wigCreate (rNam, chrom, 10, h2) ;
 		  if (wig)
 		    { /* accumulate the shifted data */
 		      wigParseAZ (wig, cpF, 0) ;
-		      wigFindPeaks (wig, 0) ;
+		      wigFindPeaks (wig, pk->min_peak_cover) ; /* 0: let the system choose */
 		      wigExportPeaks (wig, fNamPk, pk->gzo) ;
 		    }
 		}
@@ -894,7 +892,7 @@ static void pkCountIntersects (PK *pk)
 	{
 	  int ii, iMax =  arrayMax (p1) ;
 	  PEAK *up = arrp (p1, 0, PEAK) ;
-	  for (ii = 0 ; ii < iMax ; ii++)
+	  for (ii = 0 ; ii < iMax ; ii++, up++)
 	    {
 	      array (areaCumul, ir, long) += up->area ;
 	      array (widthCumul, ir, long) += up->width ;

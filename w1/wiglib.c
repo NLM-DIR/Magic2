@@ -8,7 +8,7 @@
 
 typedef struct peakStruct {
   int x1, x2 ;   /* array coordinates */
-  int yMax ;
+  long int yMax ;
   long int area, level ;
 } WPEAK ;
 
@@ -133,26 +133,23 @@ int wigFindPeaks (WIG wig, int minCover)
   if (minCover <= 0)
     minCover = 10 ;
   wig->minCover = minCover ;
-  int mm = medianNoZero > scale ? medianNoZero : scale ;
-  minCover = minCover * mm ;
-
-
-  
   if (scale < 1) scale = 1 ;
+  long int threshold = minCover ;   /* long int, because medianNoZero is multiplied by scale */
+  threshold *= (medianNoZero > scale ? medianNoZero : scale) ;
 
   for (int i = 0 ; i < iMax ; i++)   /* scan whole wiggle */
     {
       int j, x1 = i, x2 = i, dx ;
-      int yMax = 0 ;
+      long int yMax = 0 ;
       long int area = 0 ;
       long int areaBelow = 0 ;
       
-      yp = arrp (aa, i, unsigned int) ;      /* passing over minCover */
-      for (j = i ; j < iMax && *yp < minCover ; yp++, j++)
+      yp = arrp (aa, i, unsigned int) ;      /* passing over threshold */
+      for (j = i ; j < iMax && *yp < threshold ; yp++, j++)
 	areaBelow += *yp ;
       x1 = x2 = j ; area = 0 ;
       
-      for ( ; j < iMax && *yp >= minCover ; yp++, j++)
+      for ( ; j < iMax && *yp >= threshold ; yp++, j++)
 	{    /* untill we fall below */
 	  yMax = (*yp > yMax ? *yp : yMax) ;
 	  area += *yp ;
@@ -160,11 +157,11 @@ int wigFindPeaks (WIG wig, int minCover)
       x2 = j - 1 ;
       dx = x2 - x1 + 1 ;
 
-      if (area > z1 * dx * minCover)
+      if (area > z1 * dx * threshold)
 	{    /* register */
 	  WPEAK *pk = iPeak ? arrayp (peaks, iPeak - 1, WPEAK) : 0 ;
-	  if (pk && areaBelow > .8 * (x1 - pk->x2) * minCover &&
-	      (area + pk->area + areaBelow) > z1 * (x2 - pk->x1) * minCover
+	  if (pk && areaBelow > .8 * (x1 - pk->x2) * threshold &&
+	      (area + pk->area + areaBelow) > z1 * (x2 - pk->x1) * threshold
 	      )
 	    { /* extend previous peak */
 	      pk->x2 = x2 ;
@@ -196,9 +193,11 @@ static void wigExportPeaksDo (ACEOUT ao, WIG wig, AC_HANDLE h)
   int shift = wig->shift ;
   double totalCoverInPeaks = 0 ;
   double totalAreaInPeaks = 0 ;
+  double minHeight = wig->minCover ;  /* true threshold, as computed in wigFindPeaks */
+  minHeight *= (wig->medianNoZero > scale ? wig->medianNoZero : scale) ;
   
   aceOutDate (ao, "###", hprintf (h, "Found %d Peaks in  run %s, target %s, at min height %.2f"
-				  , n, wig->runName, wig->chromName, ((float)wig->minCover)/scale)
+				  , n, wig->runName, wig->chromName, minHeight/scale)
 	      ) ;
   aceOutf (ao, "## Median\t%d\tMinCover\t%d\tPeaks\t%d\n"
 	   , wig->medianNoZero/scale
@@ -227,9 +226,7 @@ static void wigExportPeaksDo (ACEOUT ao, WIG wig, AC_HANDLE h)
     }
 
   aceOutf (ao, "## totalCoverInPeaks\t%.3f\n"
-	   , totalCoverInPeaks/scale
-	   , ((float)wig->minCover)
-	   , n
+	   , totalCoverInPeaks    /* number of bases of the genome, do not divide by scale */
 	   ) ;
   aceOutf (ao, "## totalAreaInPeaks\t%.3f\n"
 	   , totalAreaInPeaks
@@ -268,7 +265,9 @@ void wigFeed (WIG wig, BigArray wsegs, int scale)
   wig->scale = scale ;
   wig->step = 1 ;
   
-  int j1, jj, jMax = bigArrayMax (wsegs) ;
+  long int j1, jj, jMax = bigArrayMax (wsegs) ;
+  long int nSaturated = 0 ;
+  const long int uMax = 0xffffffffL ;
   WSEG *wseg ;
   int posMin = 2000000000 ; /* 2G */
   int posMax = 0 ;
@@ -293,15 +292,25 @@ void wigFeed (WIG wig, BigArray wsegs, int scale)
   
   for (jj = 0, wseg = bigArrp (wsegs, jj, WSEG)  ; jj < jMax ; jj++, wseg++)
     {
-      int x1 = wseg->pos ;
-      int x2 = wseg->pos + wseg->ln ;
-      if (wseg->weight > 0)
+      if (wseg->weight > 0 && wseg->ln > 0)
 	{
-	  wig->nBp += (long)wseg->weight * wseg->ln ;
-	  for (int i = x1 ; i < x2 ;  i++)
-	    array (aa, i - posMin, unsigned int) += wseg->weight ;
+	  long int w = wseg->weight ;
+	  int i, ln = wseg->ln ;
+	  unsigned int *up = arrp (aa, wseg->pos - posMin, unsigned int) ; /* room was made above */
+
+	  wig->nBp += w * ln ;
+	  for (i = 0 ; i < ln ;  i++, up++)
+	    {
+	      long int z = *up + w ;
+	      if (z > uMax) /* saturate, at scale 720 this happens above 5.9 million reads */
+		{ z = uMax ; nSaturated++ ; }
+	      *up = z ;
+	    }
 	}
     }
+  if (nSaturated)
+    fprintf (stderr, "WARNING: wigFeed run %s target %s, the coverage exceeds %ld and was truncated\n"
+	     , wig->runName, wig->chromName, uMax/(scale > 0 ? scale : 1)) ;
 } /* wigFeed */
 
 /**************************************************************/
@@ -324,7 +333,7 @@ void wigCompress (WIG wig, int step)
       wig->nBp = 0 ;
       for (ii = jj = 0 , up = vp = arrp (aa, 0, unsigned int) ; ii < iMax ; ii++, up++ )
 	{
-	  unsigned int cumul = *up ;
+	  long int cumul = *up ;
 	  if (newMax || 2*cumul > scale) /* alreday initialised or positive first value */
 	    {
 	      *vp = (cumul + demiScale)/scale ;
@@ -348,7 +357,8 @@ void wigCompress (WIG wig, int step)
       if (wig->nBp > demiScale)   /* oldScale, if false the wiggle is effectively empty of significant data */
 	{
 	  int ii, k, iMax = arrayMax (aa) ;
-	  unsigned int *up, *vp, cumul = 0 ;
+	  unsigned int *up, *vp ;
+	  long int cumul = 0 ;  /* long int, we add step values */
 	  wig->nBp = 0 ;
 	  k = (dx - step/2 + step) % step ;
 	  for (ii = jj = 0 , up = vp = arrp (aa, 0, unsigned int) ; ii < iMax ; ii++, up++, k = (k + 1) % step)
@@ -381,49 +391,116 @@ void wigCompress (WIG wig, int step)
 
 /**************************************************************/
 
+/* cumulate the wiggle over the genome segment [a1,a2] */
+static long int wigSegmentCumul (WIG wig, int a1, int a2)
+{
+  Array aa = wig->aa ;
+  int j, jMax = arrayMax (aa) ;
+  int j1 = (a1 - wig->posMin) / wig->step ;
+  int j2 = (a2 - wig->posMin) / wig->step ;
+  long int cumul = 0 ;
+
+  if (j1 < 0) j1 = 0 ;
+  if (j2 >= jMax) j2 = jMax - 1 ;
+  if (j1 <= j2)
+    {
+      unsigned int *up = arrp (aa, j1, unsigned int) ;
+      for (j = j1 ; j <= j2 ; j++, up++)
+	cumul += *up ;
+    }
+  return cumul ;
+} /* wigSegmentCumul */
+
+/**************************************************************/
+/* Project the coverage on the gene segments
+ *   geneC[2*gene]     : exonic coverage
+ *   geneC[2*gene + 1] : exonic + intronic coverage
+ *
+ * A segment claimed by several genes is flagged as ambiguous (0x8) in saGffParser,
+ * it occurs once per gene, contiguously, in geneB which is ordered by a1,a2,strand,gene
+ * The coverage of the ambiguous segments is shared, once all the other segments are counted,
+ * in proportion of the exonic coverage that each gene has already accumulated on its own segments,
+ * or equally if none of them has any. This is done only once, we do not iterate.
+ */
 void wigCountGenes (WIG wig, BigArray geneB, BigArray geneC, long int *cumuls, char wigStrand)
 {
-  Array aaa = wig->aa ;
-  long int ib, ibMax = bigArrayMax (geneB) ;
-  int jMax = arrayMax (aaa) ;
-  GBX *gb = bigArrayp (geneB, 0, GBX) ;
-  unsigned int *xp = arrayp (aaa, 0, unsigned int) ;
-  int step = wig->step ;
-  
-  /* the candidate gene segments that may cover position x are
-   * not earlier than the first segment igOld  covering the previous position
-   * not later than the fist gene ig1 starting after x
-   */
-  for (ib = 0, gb = bigArrp (geneB, ib, GBX) ; ib < ibMax ; ib++, gb++)
+  long int ib, jb, ibMax = geneB ? bigArrayMax (geneB) : 0 ;
+  GBX *gb, *gb2 ;
+  BOOL hasAmbiguous = FALSE ;
+  AC_HANDLE h = 0 ;
+  BigArray own = 0 ;  /* exonic coverage of each gene on its own segments, in this wiggle */
+
+  if (! geneC || ! ibMax || ! arrayMax (wig->aa))
+    return ;
+  h = ac_new_handle () ;
+  own = bigArrayHandleCreate (bigArrayMax (geneC)/2 + 1024, long int, h) ;
+
+  /* attribute the unambiguous segments */
+  for (ib = 0, gb = bigArrp (geneB, 0, GBX) ; ib < ibMax ; ib++, gb++)
     {
-      BOOL sameStrand = (gb->strand == wigStrand ? TRUE : FALSE) ;
       BOOL master = gb->flag & 0x10 ? TRUE : FALSE ;
       BOOL intronic = gb->flag & 0x1 ? TRUE : FALSE ;
       BOOL ambiguous = gb->flag & 0x8 ? TRUE : FALSE ;
-      int friends = ambiguous && gb->friends > 0 ? gb->friends : 1 ;
+      long int cumul ;
 
-      if (sameStrand && geneC && gb->a2 >= wig->posMin)
+      if (gb->strand != wigStrand || gb->a2 < wig->posMin)
+	continue ;
+      if (ambiguous) hasAmbiguous = TRUE ;
+      if (ambiguous && ! master)
+	continue ;
+      cumul = wigSegmentCumul (wig, gb->a1, gb->a2) ;
+      if (! cumul)
+	continue ;
+      if (gb->gene && ! ambiguous)
 	{
-	  int pos0 = wig->posMin ;
-	  int j1 = (gb->a1 - pos0) / step ;
-	  int j2 = (gb->a2 - pos0) / step ;
-	  for (int j = (j1 > 0 ? j1 : 0) ; j <= j2 && j < jMax ; j++)
+	  long int gg = gb->gene ;
+	  if (! intronic)
 	    {
-	      int weight = xp[j] ; 
-	      if (weight)
-		{
-		  if (gb->gene)
-		    {
-		      int gg = gb->gene ;
-		      if (! intronic)
-			bigArray (geneC, 2*gg, long int) += weight/friends ;
-		      bigArray (geneC, 2*gg + 1, long int) += weight/friends ;
-		    }
-		  if (master) cumuls[gb->flag & 0x7] += weight ;
-		}
+	      bigArray (geneC, 2*gg, long int) += cumul ;
+	      bigArray (own, gg, long int) += cumul ;
 	    }
+	  bigArray (geneC, 2*gg + 1, long int) += cumul ;
 	}
+      if (master) cumuls[gb->flag & 0x7] += cumul ;
     }
+
+  /* share the ambiguous segments */
+  if (hasAmbiguous)
+    {
+      long int ownMax = bigArrayMax (own) ;
+#define OWN(_gene) ((_gene) < ownMax ? bigArr (own, (_gene), long int) : 0)
+
+      for (ib = 0, gb = bigArrp (geneB, 0, GBX) ; ib < ibMax ; ib = jb, gb = gb2)
+	{
+	  long int cumul, given = 0 ;
+	  double total = 0, z = 0 ;
+	  int n = 0 ;
+
+	  /* [ib,jb[ : all the claims on the same segment and strand */
+	  for (jb = ib, gb2 = gb ; jb < ibMax && gb2->a1 == gb->a1 && gb2->a2 == gb->a2 && gb2->strand == gb->strand ; jb++, gb2++)
+	    if ((gb2->flag & 0x8) && gb2->gene)
+	      { n++ ; total += OWN (gb2->gene) ; }
+	  if (! n || gb->strand != wigStrand || gb->a2 < wig->posMin)
+	    continue ;
+	  cumul = wigSegmentCumul (wig, gb->a1, gb->a2) ;
+	  if (! cumul)
+	    continue ;
+	  for (GBX *vp = gb ; vp < gb2 ; vp++)
+	    if ((vp->flag & 0x8) && vp->gene)
+	      {
+		long int gg = vp->gene ;
+		z += total > 0 ? OWN (gg) / total : 1.0 / n ;
+		/* round the cumulated share, so that the sum of the shares is exactly cumul */
+		long int share = (long int) (z * cumul + 0.5) - given ;
+		if (share <= 0) continue ;
+		given += share ;
+		bigArray (geneC, 2*gg, long int) += share ;
+		bigArray (geneC, 2*gg + 1, long int) += share ;
+	      }
+	}
+#undef OWN
+    }
+  ac_free (h) ;
 } /* wigCountGenes */
 
 /**************************************************************/
@@ -457,16 +534,31 @@ static void wigExportDo (WIG wig, const char *fNam,  BOOL bigWig, const char *in
       else  // compressing the BF files is extremelly good 100X
 	{
 	  ao = aceOutCreateToStack (s,h) ; 
-	  gzf = gzopen (hprintf (h, "%s.gz", fNam), "wb") ;
+	  gzf = gzopen (hprintf (h, "%s.BF.gz", fNam), "wb") ;
 	  if (! gzf) messcrash ("wigExportDo failed to gzopen(%s)\n", fNam) ;
 	}
     }
+  Array aaa = wig->aa ;
+  int j0 = 0, jMax = arrayMax (aaa) ;
   if (ao)
     {
-      int start = wig->posMin ; if (start < 1) start = 1 ;
+      /* The bins are centred on the multiples of step, see wigCompress
+       * fixedStep coordinates are 1-based, start is the first base of the first bin
+       */
+      int start = wig->posMin - (step - 1)/2 ;
       aceOutDate (ao, "##", "wiggle") ; 
       aceOutf (ao, "track type=wiggle_0\n") ;
-      aceOutf (ao, "fixedStep chrom=%s start=%d step=%d span=%d\n", chromNam, start, step, step) ;
+      if (start < 1 && jMax > 0)
+	{ /* the first bin is truncated by the origin of the chromosome, export it separately */
+	  int ln = start + step - 1 ;  /* last base of this bin */
+	  if (ln > 0)
+	    aceOutf (ao, "fixedStep chrom=%s start=1 step=%d span=%d\n%d\n", chromNam, ln, ln
+		     , (int)(0.49999 + (double) arr (aaa, 0, unsigned int) / ln)
+		     ) ;
+	  start += step ; j0 = 1 ;
+	}
+      if (j0 < jMax)
+	aceOutf (ao, "fixedStep chrom=%s start=%d step=%d span=%d\n", chromNam, start, step, step) ;
       if (gzf)
 	{
 	  char *cp = stackText (s, 0) ;
@@ -474,9 +566,8 @@ static void wigExportDo (WIG wig, const char *fNam,  BOOL bigWig, const char *in
 	  gzwrite (gzf, cp, k) ;
 	}
     }
-  Array aaa = wig->aa ;
   unsigned int *xp = arrayp (aaa, 0, unsigned int) ;
-  for (int j = 0, jMax = arrayMax(aaa) ; j < jMax ; j++)
+  for (int j = j0 ; j < jMax ; j++)
     {
       unsigned int w = xp[j] ;
       if (ao)
@@ -702,7 +793,7 @@ AZZ *wigAzWrite (const char *fName, WIG wig, AC_HANDLE h0)
       gzFile gzf = gzopen (azFileName, "wb"); 
       if (! gzf)
 	messcrash("wigAzWrite cannot open file %s",  azFileName) ;
-      gzprintf (gzf, "%u\t%u\t%d\t%d\t%d\t%.3f\n", zMin, zMax, nBytes, wig->chromLength, wig->bases) ;
+      gzprintf (gzf, "%u\t%u\t%d\t%d\t%.3f\n", zMin, zMax, nBytes, (int)wig->chromLength, wig->bases) ;
 
       array (byte0, jMax -1, unsigned char) = 0 ;
       array (byte1, jMax -1, unsigned char) = 0 ;
@@ -817,8 +908,8 @@ static BOOL azParseOneBlock (AZZ *az, int nb)
     {
       int jMax = 0x1 << az->bMax ;
       unsigned int zMin, zMax ;
-      int nBytes, chromLength ;
-      float bases ;
+      int nBytes, chromLength = 0 ;
+      float bases = 0 ;
       Array byte0 = arrayHandleCreate (jMax, unsigned char, h) ;
       Array byte1 = arrayHandleCreate (jMax, unsigned char, h) ;
       Array byte2 = arrayHandleCreate (jMax, unsigned char, h) ;
@@ -828,21 +919,21 @@ static BOOL azParseOneBlock (AZZ *az, int nb)
       az->cNB = nb ;
       az->c1 = ((long)nb) << az->bMax ;
       az->c2 = (nb+1L) << az->bMax ;
-      az->chromLength = chromLength ;
-      az->bases = bases ;
 
       array (byte0, jMax -1, unsigned char) = 0 ;
       array (byte1, jMax -1, unsigned char) = 0 ;
       array (byte2, jMax -1, unsigned char) = 0 ;
       array (byte3, jMax -1, unsigned char) = 0 ;
 
-      /* header line: must match writer's gzprintf("%u\t%u\t%d\t%d\n", ...) */
+      /* header line: must match writer's gzprintf("%u\t%u\t%d\t%d\t%.3f\n", ...) */
       {
         char headerLine[256] ;
         if (! gzgets (gzf, headerLine, sizeof(headerLine)))
           messcrash ("wigAzRead cannot read header of %s", azFileName) ;
         if (sscanf (headerLine, "%u\t%u\t%d\t%d\t%f", &zMin, &zMax, &nBytes, &chromLength, &bases) < 4)
           messcrash ("wigAzRead bad header in %s: %s", azFileName, headerLine) ;
+	az->chromLength = chromLength ;
+	az->bases = bases ;
       }
       
       unsigned int k = 0 ;
@@ -959,7 +1050,7 @@ BOOL wigAzZone (AZZ *az, int x1, int x2, int shift, WIG wig, Array wPoints, int 
 		}
 	      else
 		{
-		  wig->bases += az->bases ;
+		  if (x == x1) wig->bases += az->bases ; /* each block of the file repeats the total of the file */
 		  for (int i = dc1 ; i < dc2 ; i++)
 		    {
 		      int xx = az->c1 + i - posMin + shift ;
@@ -1244,6 +1335,12 @@ void cisTransExport (CST cst, ACEOUT ao)
   cisTransCheck (cst, "cisTransExport") ;
   int step=cst->step ;
   
+  if (ao && (step <= 0 || ! cst->uu || ! cst->uv))
+    { /* cisTransFeed was never called, at least one of the strands is empty */
+      aceOutDate (ao, "##", "No correlation of the 2 strands, at least one strand is not covered\n") ;
+      aceOutf (ao, "## bestShift=%d\t%.2f\n", 0, 0.0) ;
+      return ;
+    }
   if (ao)
     {
       aceOutDate (ao, "##", "Autocorrelation of the wiggle on the top strand, used as control\n") ;
