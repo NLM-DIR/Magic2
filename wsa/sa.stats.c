@@ -235,8 +235,9 @@ void s2gSamStatsExports (const PP *pp, Array runStats)
 
   aceOutf (ao, "\n%s\t%s\tnPolyA_sites\t%ld\n", run, METHOD, confirmedPolyAsCountSites (pp, 1)) ;
 
-  int isRna = 0 ;
-  saSetGetAdaptors (0, &isRna, 0, 1, 0, 0) ;
+  RUNPAR rp ;
+  saRunParGet (1, &rp) ;
+  int isRna = rp.isRna ;
   if (1 || isRna > 0)
     {
       aceOutf (ao, "\n%s\t%s\tSupported_introns\t%ld\tgt_ag seen once or other seen 3\n"
@@ -647,7 +648,9 @@ void saRunStatExport (const PP *pp, int run, GeneCounts gcs)
 
   memset (LD, 0, sizeof (LD)) ;
   
-  aceOutDate (ao, "##", hprintf (h, "Run statistics on index %s, seed length %d, max repeats %d, error cost %d", pp->indexName, pp->seedLength, pp->maxTargetRepeats, pp->errCost)) ;
+  RUNPAR rp0 ;
+  saRunParGet (run, &rp0) ;
+  aceOutDate (ao, "##", hprintf (h, "Run statistics on index %s, seed length %d, max repeats %d, error cost %d", pp->indexName, pp->seedLength, pp->maxTargetRepeats, rp0.errCost)) ;
   if (run)
     {
       RunSTAT *up = arrp (pp->runStats, run, RunSTAT) ;
@@ -783,7 +786,6 @@ void saRunStatExport (const PP *pp, int run, GeneCounts gcs)
 	  if (1)
 	    {
 	      ADAPTORS adaptors = {{0}} ;
-	      saSetGetAdaptors (0, 0, &adaptors, run, 0, 0) ;
 	      saReadAdaptors (&adaptors, up, FALSE) ;
 	      if (1)
 		{
@@ -866,8 +868,10 @@ void saRunStatExport (const PP *pp, int run, GeneCounts gcs)
 	  aceOutPercent (ao, 100.0 * up->nMID /(.0001 + up->nBaseAligned1 + up->nBaseAligned2)) ;
 	  aceOut (ao, "%\tof_aligned_bases.\n") ;
 	  
-	  int isRna = 0 ;
-	  if (saSetGetAdaptors (0, &isRna, 0, run, 0, 0))
+	  RUNPAR rp ;
+	  BOOL isSet = saRunParGet (run, &rp) ;
+	  int isRna = rp.isRna ;
+	  if (isSet)
 	    aceOutf (ao, "%s\tStrategy\ti\t%d\n"
 		     , runNam
 		     , isRna
@@ -879,7 +883,7 @@ void saRunStatExport (const PP *pp, int run, GeneCounts gcs)
 		   ) ;
 	  aceOutf (ao, "%s\tminAli\ti\t%d\n"
 		   , runNam
-		   , pp->minAli
+		   , rp.minAli[0]
 		   ) ;
 	  
 	  aceOutf (ao, "%s\tminReadLength\ti\t%d\n"

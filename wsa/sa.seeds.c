@@ -444,6 +444,7 @@ static BOOL saReadClipRight (BB *bb, int read, Array dna, unsigned char adaptor[
 	  if (xv) /* verify that the end of the read matches the vector */
 	    {
 	      n3 = n - xv + 1;
+	      if (n3 > n0) n3 = n0 ; /* the end of the read may be longer than the adaptor, stay inside adaptor[32] */
 	      cc = adaptor[n3] ;
 	      adaptor[n3] = 0 ;
 	      if (n - xv < 12) e1 = e2 = 0 ;
@@ -580,16 +581,15 @@ BOOL saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
   for (k = 0 ; k < NN ; k++)
     cwsN[k] = bigArrayHandleCreate (dMax, CW, bb->h) ;
 
-  if (1)
-    while (! saSetGetAdaptors (0, &(bb->isRna), &adaptors, bb->run, &(bb->errCost), &(bb->runStat.p.minAli)))
-      {
-	if (bb->lane <= 1)
-	{
-	  bb->runStat.p.minAli = pp->seedLength ;
-	  break ; /* pilot block proceeds */
-	}
-	sleep (1) ;                /* all other blocks wait */
-      }
+  if (! bb->isGenome)
+    { /* the pilot block proceeds, all other blocks wait */
+      RUNPAR rp ;
+      saRunParWait (bb, &rp) ;
+      adaptors = rp.adaptors ;
+      bb->isRna = rp.isRna ;
+      bb->errCost = rp.errCost ;
+      bb->runStat.p.minAli = rp.minAli[0] > 0 ? rp.minAli[0] : pp->seedLength ;
+    }
   
   bb->step = step ;
   bb->runStat.p.nBase1 = 0 ;

@@ -621,6 +621,7 @@ static int saParseFastac (const PP *pp, RC *rc)
         bb->lane = atomic_fetch_add (rc ? &(rc->lane) : &lane, 1) + 1 ;
       */
       bb->lane = atomic_fetch_add_explicit (arrp (pp->runLanes, bb->run, atomic_int), 1, memory_order_relaxed) + 1 ;
+      bb->isPilot = (rc && rc->isFirstFile && nPuts == 0) ? TRUE : FALSE ;
 
       bb->cpuStats      = arrayHandleCreate (128, CpuSTAT, bb->h) ;
       bb->rc.fileName1  = fileName1 ;
@@ -641,9 +642,13 @@ static int saParseFastac (const PP *pp, RC *rc)
       if (! done) memcpy (buffer, buffer2, pos) ;
       bb->nSeqs = 100 ;  /* a guess */
 
+      t2 = clock () ;
+      saCpuStatRegister ("2.FastaSequenceParser", pp->agent, bb->cpuStats, t1, t2, bytes) ;
+      t1 = t2 ;
+
       /* export the data block to the channel */
       nPuts++ ;
-      channelPut (chan, bb, BB) ;
+      channelPut (chan, bb, BB) ; /* do not use bb->h after this line, it may already be freed */
     }
 
 
@@ -651,8 +656,6 @@ static int saParseFastac (const PP *pp, RC *rc)
   gzclose (file) ;
   ac_free (h) ;
 
-  t2 = clock () ;
-  saCpuStatRegister ("2.FastaSequenceParser", pp->agent, bb->cpuStats, t1, t2, nBytes) ;
 
   if (debug)
     {
@@ -912,7 +915,7 @@ void saParse (const PP *pp, RC *rc)
   DnaFormat format = rc->format ;
   int nPuts = 0 ;
   
-  if (format == SRA || (pp->sraCaching && strcmp (rc->fileName1, "-")))
+  if (format == SRA)
     nPuts = sraSequenceParser (pp, rc, 0, 0, 0) ;
   else if (!rc->fileName2)
     nPuts = saParseFastac (pp, rc) ;

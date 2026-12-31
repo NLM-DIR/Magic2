@@ -585,7 +585,7 @@ static int alignFormatLeftOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna, 
 	    }
 
 	  /* try to recognize the SLs */
-	  if (bb->isRna >= 0 && pp->isWorm && pp->SLs)
+	  if (bb->isRna >= 0 && bb->isWorm && pp->SLs)
 	    {
 	      int iSlMax = arrayMax (pp->SLs) ;
 	      for (int iSl = 0 ; iSl < iSlMax ; iSl++)
@@ -831,7 +831,7 @@ static int alignFormatRightOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna,
 	    }
 	  
 	  /* try to recognize the SLs */
-	  if (bb->isRna >= 0 && pp->isWorm && pp->SLs)
+	  if (bb->isRna >= 0 && bb->isWorm && pp->SLs)
 	    {
 	      int iSlMax = arrayMax (pp->SLs) ;
 	      for (int iSl = 0 ; iSl < iSlMax ; iSl++)
@@ -3878,19 +3878,22 @@ void saAlignDo (const PP *pp, BB *bb)
   ADAPTORS adaptors = {{0}} ;
   BOOL SMS = bb->sms ? TRUE : FALSE ;
   
-  /* in pilot block, bb->isRna defaults to 0=RNA */
-  bb->errCost = pp->errCost ;
-  bb->isRna = 0 ;
-  if (1) 
-    while (! saSetGetAdaptors (0, &(bb->isRna), &adaptors, bb->run, &(bb->errCost), &(bb->runStat.p.minAli)))
-      {
-	if (bb->lane <= 1)
-	  {
-	    bb->runStat.p.minAli = pp->seedLength ;
-	    break ; /* pilot block proceeds */
-	  }
-	sleep (1) ;                /* all other blocks wait */
-      }
+  RUNPAR rp ;       /* parameters used in the current pass */
+  RunSTAT *s0 = 0 ; /* to restart from these numbers if the pilot block must be aligned again */
+
+  saRunParWait (bb, &rp) ; /* the pilot block proceeds, all other blocks wait */
+  if (rp.minAli[0] <= 0)
+    rp.minAli[0] = pp->seedLength ;
+  adaptors = rp.adaptors ;
+  bb->isRna = rp.isRna ;   /* in pilot block, defaults to 0=RNA */
+  bb->isWorm = rp.isWorm ;
+  bb->errCost = rp.errCost ;
+  bb->runStat.p.minAli = rp.minAli[0] ;
+  if (bb->isPilot)
+    {
+      s0 = (RunSTAT *) halloc (sizeof (RunSTAT), bb->h) ;
+      *s0 = bb->runStat ;
+    }
 
   if (bb->intronHits && bigArrayMax (bb->intronHits) > 1)
     {
@@ -4085,73 +4088,75 @@ void saAlignDo (const PP *pp, BB *bb)
     }
   
   bb->aligns = bigArrayHandleCopy (aaa, bb->h) ; /* resize */
-  if (bb->lane <= 5)
-    {
-      /* guess RNA/DNA on the concept that 4000 aligned bases should give us one intron support */
-      redo = FALSE ;
-      int isRna = 1 ;
+  redo = FALSE ;
+  if (bb->isPilot)
+    { /* Fix all the parameters of the run
+       *   pass 0 uses the defaults, it estimates the error rate, the nature of the run and the adaptors
+       *   if errCost or isRna is modified, the estimations are repeated once using the new values
+       *   then all the parameters are published in a single step and never modified
+       *   finally, the pilot block is aligned again, so that it uses the same parameters as all the other blocks
+       * The choices of the user are never modified
+       */
+      RUNPAR rq = rp ;
       long int nErr = bb->runStat.nErr ;
       long int baseAligned = bb->aliDx ;
       long int iSupport = bb->runStat.gt_ag_Support + bb->runStat.ct_ac_Support ;
-      if (3 * baseAligned > 100000 * pp->BMAX && 4000 * iSupport < baseAligned)
-	isRna = -1 ;
-      if (pp->userErrCost)
-	bb->errCost = pp->userErrCost ;
-      else
-	if (bb->errCost == 4 && 100 * nErr < 1 * baseAligned)
-	  { bb->errCost = 8 ; redo = TRUE ; }
 
-      if (saReadAdaptors (&adaptors, &(bb->runStat), TRUE))
-	saSetGetAdaptors (1, &isRna, &adaptors, bb->run, &(bb->errCost), 0) ;
-      else
-	saSetGetAdaptors (1, &isRna, 0, bb->run, &(bb->errCost), 0) ;
-      if (! redo && bb->lane <= 1)
+      /* guess RNA/DNA on the concept that 4000 aligned bases should give us one intron support */
+      if (rp.isRna != 2 && rp.isRna != -2)
+	rq.isRna = (3 * baseAligned > 100000 * pp->BMAX && 4000 * iSupport < baseAligned) ? -1 : 1 ;
+      if (! pp->userErrCost && rp.errCost == 4 && 100 * nErr < 1 * baseAligned)
+	rq.errCost = 8 ;
+      if (! rp.userAdaptors)
 	{
-	  int minAli = bb->nAli ? (bb->runStat.nBaseAligned1 + bb->runStat.nBaseAligned2) / (bb->nAli) : 0 ;
-	  minAli /= 2 ;
-	  if (minAli < pp->seedLength)
-	    minAli = pp->seedLength ;
-	  if (minAli > 30)
-	    minAli = 30 ;
+	  ADAPTORS aa1 = {{0}} ;
+	  if (saReadAdaptors (&aa1, &(bb->runStat), TRUE))
+	    rq.adaptors = aa1 ;
+	}
+      redo = (rq.errCost != rp.errCost || (rq.isRna < 0) != (rp.isRna < 0)) ? TRUE : FALSE ;
+      if (! redo || pass > 0)
+	{
 	  if (pp->minAli > 0)
-	    minAli = pp->minAli ;
-	  saSetGetAdaptors (3, 0, 0, 0, 0, &minAli) ;
-	  if  (minAli != bb->runStat.p.minAli)
+	    rq.minAli[0] = pp->minAli ;
+	  else
+	    {
+	      int minAli = bb->nAli ? (bb->runStat.nBaseAligned1 + bb->runStat.nBaseAligned2) / (bb->nAli) : 0 ;
+	      minAli /= 2 ;
+	      if (minAli < pp->seedLength)
+		minAli = pp->seedLength ;
+	      if (minAli > 30)
+		minAli = 30 ;
+	      rq.minAli[0] = minAli ;
+	    }
+	  saRunParPublish (bb, &rq) ; /* release the other blocks */
+	  if (rq.minAli[0] != rp.minAli[0] || memcmp (&(rq.adaptors), &(rp.adaptors), sizeof (ADAPTORS)))
 	    redo = TRUE ;
 	}
-      
-      if (1)
-	{
-	  if (! redo && ((isRna < 0 && bb->isRna >= 0) || (isRna > 0 && bb->isRna < 0)))
-	    redo = TRUE ;
-	}
-      if (0 && redo == 0) redo = 1 ;
-      bb->isRna = isRna ;
       char tBuf[25] ;
-      fprintf (stderr, "SETGET lane %d isRna=%d isupport= %ld   baseAli = %ld err = %ld errCost = %d minAli = %d pp->minAli = %d   %s. %s\n"
-	       , bb->lane, isRna
-	       , bb->runStat.gt_ag_Support + bb->runStat.ct_ac_Support
-	       , baseAligned
-	       , nErr 
-	       , bb->errCost
-	       , bb->runStat.p.minAli, pp->minAli
-	       , redo ? "REDO " : ""
+      fprintf (stderr, "PILOT %s run %s lane %d pass %d aligned bases %ld errors %ld intron supports %ld : isRna=%d errCost=%d minAli=%d%s\n"
 	       , timeBufShowNow (tBuf)
+	       , dictName (pp->runDict, bb->run), bb->lane, pass
+	       , baseAligned, nErr, iSupport 
+	       , rq.isRna, rq.errCost, rq.minAli[0]
+	       , redo ? " REDO" : ""
 	       ) ;
+      rp = rq ;
+      adaptors = rp.adaptors ;
+      bb->isRna = rp.isRna ;
+      bb->errCost = rp.errCost ;
     }
   
-  if (1 && pass==0 && redo)
-    {
-      PSD p = bb->runStat.p ;
-
-      memset (p.aligned_NATGC, 0, sizeof (p.aligned_NATGC)) ;
-      memset (&bb->runStat, 0, sizeof (RunSTAT)) ;
-      bb->runStat.p = p ;
+  if (redo)
+    { /* forget the results of the previous pass */
+      bb->runStat = *s0 ;
+      bb->runStat.p.minAli = rp.minAli[0] ;
 
       bb->runStat.insertLengthDistribution = arrayHandleCreate (1024, long int, bb->h) ;
+      if (bb->errors)
+	bb->errors = arrayReCreate (bb->errors, 256, int) ;
 
       bb->nAli = bb->aliDx = bb->aliDa = 0 ;
-      bigArrayMax (aaa) = 0 ;
+      ac_free (h) ;  /* hits, aaa ... are recreated below */
 
       pass++ ;
       goto secondPass ;

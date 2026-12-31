@@ -693,8 +693,9 @@ static int fastaSequenceParser (const PP *pp, RC *rc, TC *tc, BB *bb, int isGeno
       bb->rc.pairedEnd = pairedEnd ;
       bb->rc.jump5r1 = rc ? rc->jump5r1 : 0 ;
       bb->rc.jump5r2 = rc ? rc->jump5r2 : 0 ;      
-      bb->lane = atomic_fetch_add_explicit (arrp (pp->runLanes, bb->run, atomic_int), 1, memory_order_relaxed) + 1 ;
       bb->run = rc ? rc->run : 0 ;
+      bb->lane = atomic_fetch_add_explicit (arrp (pp->runLanes, bb->run, atomic_int), 1, memory_order_relaxed) + 1 ;
+      bb->isPilot = (rc && rc->isFirstFile && nPuts == 0) ? TRUE : FALSE ;
       bb->start = timeNow () ;
 
       bb->cpuStats = arrayHandleCreate (128, CpuSTAT, bb->h) ;
@@ -715,16 +716,17 @@ static int fastaSequenceParser (const PP *pp, RC *rc, TC *tc, BB *bb, int isGeno
       bb->nSeqs = 100 ;  /* a guess */
       
       /* export the databalock to the channel */
+      t2 = clock () ;
+      saCpuStatRegister ("2.FastaSequenceParser", pp->agent, bb->cpuStats, t1, t2, bytes) ;
+      t1 = t2 ;
       nPuts++ ;
-      channelPut (chan, bb, BB) ;
+      channelPut (chan, bb, BB) ; /* do not use bb->h after this line, it may already be freed */
     }
   // moved   channelPut (pp->npChan, &nPuts, int) ; /* global counting of BB blocks accross all sequenceParser agents */
   
   gzclose (file) ;
   ac_free (h) ;
   
-  t2 = clock () ;
-  saCpuStatRegister ("2.FastaSequenceParser", pp->agent, bb->cpuStats, t1, t2, nBytes) ;
   
   return nPuts ;
 } /* fastaSequenceParser */
@@ -1038,6 +1040,7 @@ int sraSequenceParser (const PP *pp, RC *rc, TC *tc, BB *bb, int isGenome)
 	  bb->run = rc ? rc->run : 0 ;
 	  bb->start = timeNow () ;
 	  bb->lane = atomic_fetch_add_explicit (arrp (pp->runLanes, bb->run, atomic_int), 1, memory_order_relaxed) + 1 ;
+	  bb->isPilot = (rc && rc->isFirstFile && nPuts == 0) ? TRUE : FALSE ;
 	  bb->cpuStats = arrayHandleCreate (128, CpuSTAT, bb->h) ;
 	  bb->rc.fileName1 = sraID ;
 	  /* copy the buffer */
@@ -1048,8 +1051,11 @@ int sraSequenceParser (const PP *pp, RC *rc, TC *tc, BB *bb, int isGenome)
 	  bb->nSeqs = 100 ;  /* a guess */
 	  
 	  /* export the databalock to the channel */
+	  t2 = clock () ;
+	  saCpuStatRegister ("2.sraSequenceParser", pp->agent, bb->cpuStats, t1, t2, size) ;
+	  t1 = t2 ;
 	  nPuts++ ;
-	  channelPut (pp->plChan, bb, BB) ;
+	  channelPut (pp->plChan, bb, BB) ; /* do not use bb->h after this line, it may already be freed */
 	}
       else
 	{
@@ -1061,8 +1067,6 @@ int sraSequenceParser (const PP *pp, RC *rc, TC *tc, BB *bb, int isGenome)
   
   ac_free (h) ;
   
-  t2 = clock () ;
-  if (bb) saCpuStatRegister ("2.sraSequenceParser", pp->agent, bb->cpuStats, t1, t2, size + size2) ;
 
   if (1 || debug)
     {
@@ -1125,7 +1129,9 @@ int otherSequenceParser (const PP *pp, RC *rc, TC *tc, BB *bb, int isGenome)
       bb = &b ;
       memset (bb, 0, sizeof (BB)) ;
       bb->start = timeNow () ;
+      bb->run = rc ? rc->run : 0 ; /* needed to count the lanes */
       bb->lane = atomic_fetch_add_explicit (arrp (pp->runLanes, bb->run, atomic_int), 1, memory_order_relaxed) + 1 ;
+      bb->isPilot = (rc && rc->isFirstFile) ? TRUE : FALSE ;
       chan = pp->plChan ;
       namBufX = namBuf ;
     }
@@ -1226,7 +1232,7 @@ int otherSequenceParser (const PP *pp, RC *rc, TC *tc, BB *bb, int isGenome)
 		}
 	      if (arrayMax (dna2))
 		{
-		  int iMax = arrayMax (dna1) ;
+		  int iMax = arrayMax (dna2) ;
 
 		  if (iMax > bb->runStat.p.maxReadLength)
 		    bb->runStat.p.maxReadLength = iMax ;
@@ -1333,6 +1339,7 @@ int otherSequenceParser (const PP *pp, RC *rc, TC *tc, BB *bb, int isGenome)
 	  
 	  nn = 0 ;
 	  bb->start = timeNow () ;
+	  bb->run = rc ? rc->run : 0 ; /* needed to count the lanes */
 	  bb->lane = atomic_fetch_add_explicit (arrp (pp->runLanes, bb->run, atomic_int), 1, memory_order_relaxed) + 1 ;
 	  bb->h = ac_new_handle () ;
 	  bb->txt1 = vtxtHandleCreate (bb->h) ;
@@ -1340,6 +1347,9 @@ int otherSequenceParser (const PP *pp, RC *rc, TC *tc, BB *bb, int isGenome)
 	  bb->errors = arrayHandleCreate (256, int, bb->h) ;
 	  bb->cpuStats = arrayHandleCreate (128, CpuSTAT, bb->h) ;
 	  bb->run = rc ? rc->run : 0 ;
+	  bb->rc.jump5r1 = rc ? rc->jump5r1 : 0 ;
+	  bb->rc.jump5r2 = rc ? rc->jump5r2 : 0 ;      
+	  bb->rc.fileName1 = fileName1 ;
 	  bb->isGenome = isGenome ;
 	  bb->nSeqs = 0 ;
 	  bb->length = 0 ;
@@ -1360,11 +1370,15 @@ int otherSequenceParser (const PP *pp, RC *rc, TC *tc, BB *bb, int isGenome)
 	}
     }
 
-  if (! bb->nSeqs)
+  if (! bb->nSeqs && ! nPuts)
     messcrash ("\nEmpty sequence file %s\n", fileName1) ;
   
-
-  if (chan)
+  if (chan && ! bb->nSeqs)
+    { /* the last sequence of the file completed the previous block, there is nothing left to export */
+      atomic_fetch_sub (arrp (pp->runLanes, bb->run, atomic_int), 1) ;
+      ac_free (bb->h) ;
+    }
+  else if (chan)
     {
       globalDnaCreate (bb) ;
       t2 = clock () ;

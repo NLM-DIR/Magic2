@@ -1114,8 +1114,7 @@ void saTargetIndexCreate (PP *pp)
   AC_HANDLE h = ac_new_handle () ;
   /* check that input files were provided */
 
-  system (hprintf (h, "rm -rf %s", pp->indexName)) ;
-  system (hprintf (h, "mkdir %s", pp->indexName)) ;
+  saConfigCleanIndexDir (pp) ;  /* only removes the files of a previous index */
   pp->tMaxTargetRepeats = pp->maxTargetRepeats ;
   saTargetIndexCreateDo (pp) ;
 

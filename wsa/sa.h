@@ -82,6 +82,7 @@ typedef struct runClassStruct {
   int jump5r1, jump5r2 ; /* jump bases at the 5prime end of read1 and read2 */
   const char *fileName1 ;
   const char *fileName2 ;
+  BOOL isFirstFile ;  /* the first block of the first file of a run is the pilot block of this run */
   atomic_int lane ;
   atomic_int laneDone ;
   ACEOUT aoSam ;
@@ -94,9 +95,13 @@ typedef struct aStruct {
   unsigned char a2R[32];
 } ADAPTORS ;
 
-typedef struct runParamStruct {  /* fixed by the pilot, one per run */
+typedef struct runParamStruct {  /* one per run, imposed by the user or fixed by the pilot block, see saRunParWait */
+  BOOL isSet ;                   /* fixed, all the blocks of the run may proceed */
+  BOOL userAdaptors ;            /* adaptors are imposed by the user */
   ADAPTORS adaptors ;
-  int isSet, isRna, errCost ;
+  int isRna ;                    /* 2: user defined RNA, -2: user defined DNA, 1: autodefined RNA, -1 autodefined DNA, 0: not yet known */
+  BOOL isWorm ;                  /* --species worm or species=worm in the -I file: search the trans-spliced leaders */
+  int errCost ;
   BOOL shortMode ;
   int minAli[2], minScore[2] ;   /* 0: long targets, 1: short targets */
 } RUNPAR ;
@@ -254,6 +259,8 @@ typedef struct bStruct {
   Array wigglesNU ;
   BigArray intronHits ;
   BOOL isGenome ;
+  BOOL isPilot ;      /* this block fixes the parameters of its run */
+  BOOL isWorm ;       /* search the trans-spliced leaders */
   BOOL isRunRepeated ;
   BOOL lostReadNaming ;
   BOOL shortMode ;
@@ -603,13 +610,18 @@ void saConfigIsOutDirWritable (PP *pp) ;
 int saConfigCheckTargetIndex (PP *pp) ; 
 Array saConfigGetRuns (PP *pp, Array runStats, int *nRunsToDop) ;
 BOOL saSanitizeRunName (const char *nam) ;
+BOOL saSanitizeDirName (const char *nam) ;
+void saConfigCleanIndexDir (PP *pp) ;
 
-/* saSetGetAdaptors:
- * set=0: get, 1: set, 2: hard set non rewritable, 3: set minAli, 4: get minAli
+/* Run parameters: adaptors, isRna, errCost, minAli
  * isRna: >=0: favor introns, search polyAs, export gene expression
  *        <0: none of the above, disfavor deletions.
  */
-BOOL saSetGetAdaptors (int set, int *isRnap, ADAPTORS *aa, int run, int *errCostp, int *minAlip) ;
+void saRunParInit (Array users) ;                 /* register the choices of the user, one RUNPAR per run */
+void saRunParWait (BB *bb, RUNPAR *rp) ;          /* the pilot block proceeds, the other blocks wait for its choices */
+void saRunParPublish (BB *bb, RUNPAR *rp) ;       /* called once by the pilot, releases the other blocks */
+BOOL saRunParGet (int run, RUNPAR *rp) ;          /* never waits, returns TRUE if the parameters are fixed */
+void saRunParDestroy (void) ;
 
 /* sa.gff.c */
 long int saGffParser (PP *pp, TC *tc) ;

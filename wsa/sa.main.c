@@ -160,34 +160,97 @@ static void showBigAli (BigArray aligns)
 /**************************************************************/
 /**************************************************************/
 
+/* pass a block to the aligners, but limit the number of blocks being processed */
+static void loadRegulatorPut (const PP *pp, BB *bb, int *nnp, int *nMaxp, KEYSET isRunRepeated)
+{
+  int nn = ++(*nnp) ;
+  /* long int get_current_rss_kb () ; */
+  while  (nn > *nMaxp)
+    {
+      int nd = channelCount (pp->doneChan) ;
+      *nMaxp = pp->nBlocks - nd ;
+      if (nn <= *nMaxp)
+	break ;
+      usleep (1000000) ;  /* 1s, unit is microsecond */
+    }
+  if (bb->lane == -1)
+    { /* check if we want to sort/merge the reads */
+      keySet (isRunRepeated, bb->run) = saIsRunRepeated (pp, bb) ;
+    }
+  bb->isRunRepeated = keySet (isRunRepeated, bb->run) ;
+  channelPut (pp->lcChan, bb, BB) ;
+} /* loadRegulatorPut */
+
+/**************************************************************/
+/* The parameters of a run are fixed by its pilot block, see saRunParWait
+ *   usually, this is the first block of the first file of the run, flagged in the parsers
+ *   so the results do not depend on the relative speed of the parsers if a run has several files.
+ * If other blocks of the same run come first, they are kept aside until the pilot is passed to the aligners,
+ *   hence the pilot is always being aligned when another block waits for it, and a deadlock is impossible
+ */
 static void loadRegulator (const void *vp)
 {
   BB bb = {0} ;
   const PP *pp = vp ;
+  AC_HANDLE h = ac_new_handle () ;
   int nn = 0, nMax = pp->nBlocks ;
-  KEYSET isRunRepeated = keySetCreate () ;
-  
-  while (channelGet (pp->plChan, &bb, BB))
+  KEYSET isRunRepeated = keySetHandleCreate (h) ;
+  KEYSET hasPilot = keySetHandleCreate (h) ;
+  Array aside = arrayHandleCreate (32, BB, h) ;
+  int asideMax = pp->BMAX > 0 ? 1024/pp->BMAX : 1024 ; /* keep aside at most 1 Gigabyte of sequences */
+  BOOL more = TRUE ;
+
+  if (asideMax < 2)
+    asideMax = 2 ;
+  while (more || arrayMax (aside))
     {
-      nn++ ;
-      /* long int get_current_rss_kb () ; */
-      while  (nn > nMax)
+      int run = 0 ;
+      
+      if (more)
+	more = channelGet (pp->plChan, &bb, BB) ;
+      if (more)
 	{
-	  int nd = channelCount (pp->doneChan) ;
-	  nMax = pp->nBlocks - nd ;
-	  if (nn <= nMax)
-	    break ;
-	  usleep (1000000) ;  /* 1s, unit is microsecond */
+	  run = bb.run ;
+	  if (! bb.isPilot && ! keySet (hasPilot, run))
+	    {
+	      array (aside, arrayMax (aside), BB) = bb ;
+	      if (arrayMax (aside) < asideMax)
+		continue ;
+	      run = 0 ;
+	    }
+	  else
+	    {
+	      if (keySet (hasPilot, run))
+		bb.isPilot = FALSE ;  /* there is a single pilot per run */
+	      keySet (hasPilot, run) = 1 ;
+	      loadRegulatorPut (pp, &bb, &nn, &nMax, isRunRepeated) ;
+	    }
 	}
-      if (bb.lane == -1)
-	{ /* check if we want to sort/merge the reads */
-	  keySet (isRunRepeated, bb.run) = saIsRunRepeated (pp, &bb) ;
+      if (! run && arrayMax (aside))
+	{ /* the pilot is missing or very late, the oldest block kept aside becomes the pilot of its run */
+	  BB *bb1 = arrp (aside, 0, BB) ;
+	  run = bb1->run ;
+	  bb1->isPilot = TRUE ;
+	  keySet (hasPilot, run) = 1 ;
 	}
-      bb.isRunRepeated = keySet (isRunRepeated, bb.run) ;
-      channelPut (pp->lcChan, &bb, BB) ;
+      /* release all the blocks of this run */
+      int jj = 0 ;
+      for (int ii = 0 ; ii < arrayMax (aside) ; ii++)
+	{
+	  BB *bb1 = arrp (aside, ii, BB) ;
+	  if (bb1->run == run)
+	    loadRegulatorPut (pp, bb1, &nn, &nMax, isRunRepeated) ;
+	  else
+	    {
+	      if (jj < ii)
+		arr (aside, jj, BB) = *bb1 ;
+	      jj++ ;
+	    }
+	}
+      arrayMax (aside) = jj ;
     }
   channelClose (pp->lcChan) ; /* there is a single instance of the load regulator */
-  keySetDestroy (isRunRepeated) ;
+  ac_free (h) ;
   return ;
 } /* load regulator */
 
@@ -1425,10 +1488,10 @@ static void wholeWork (const void *vp)
 
       t2 = clock () ;
       saCpuStatRegister ("5.WholeWork", pp->agent, bb.cpuStats, t1, t2, nn) ;
-      channelPut (pp->aeChan, &bb, BB) ;
       t02 = clock () ;
       saCpuStatRegister ("5.WholeWorkE", pp->agent, bb.cpuStats, t01, t02, nn) ;
       t01 = t02 ;
+      channelPut (pp->aeChan, &bb, BB) ; /* do not use bb after this line, it may already be freed */
     }
   
   channelCloseSource (pp->aeChan) ;
@@ -2310,7 +2373,7 @@ int main (int argc, const char *argv[])
     {
       if (! saSanitizeRunName (p.runName))
 	{
-	  fprintf (stderr, "--run \"%s\"  // a run name is used as a directory name, it should not contain spaces or special characters,\n please only use characters a-z A-Z 0-9 and .-_\n", p.runName) ;
+	  fprintf (stderr, "--run \"%s\"  // a run name is used in file names, it should not contain spaces, slashes or special characters,\n please only use characters a-z A-Z 0-9 and . - _  and start with a letter or a digit\n", p.runName) ;
 	  exit (1) ;
 	}
     }
@@ -2501,7 +2564,6 @@ int main (int argc, const char *argv[])
   saTargetClassBonusRead (&p) ;  /* use the bonus chosen by the index constructor */
   if (p.minLength < p.seedLength) p.minLength = p.seedLength ;
 
-  saSetGetAdaptors (3, 0, 0, 0, 0, &(p.minAli)) ;  /* set=3: just set minAli */
 
 #ifdef USE_TORCH
   bestGpu = 0 ;
@@ -2812,8 +2874,6 @@ int main (int argc, const char *argv[])
 	      fprintf (stderr, "=== %s: run %s done\n",
 		       timeBufShowNow (tBuf), dictName (p.runDict, bb.run)) ;
 
-	      if (! p.minAli)
-		p.minAli = bb.runStat.p.minAli ;
 	      nRunsDone++ ;
 	      if (nRunsDone == nRunsToDo)
 		releaseGenomeIndex (&p) ;
@@ -2924,7 +2984,7 @@ int main (int argc, const char *argv[])
     }
   /* wego_log is the thread-safe way to pass messages to stderr */
 
-  saSetGetAdaptors (-999999, 0, 0, 0, 0, 0) ;
+  saRunParDestroy () ;
   oligoEntropy (0, -999999, 0) ;
   fflush (stdout)  ;
   fflush (stderr)  ;
