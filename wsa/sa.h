@@ -79,7 +79,7 @@ typedef struct runClassStruct {
   int run ;   /* index in pp->runDict */
   BOOL pairedEnd ;
   DnaFormat format ;
-  int jump5r1, jump5r2 ; /* jump bases at the 5prime end of read1 and read2 */
+  int jump5r1, jump5r2 ; /* jump bases at the 5prime end of read1 and read2, --jump5read1 or jump5read1= in the -I file */
   const char *fileName1 ;
   const char *fileName2 ;
   BOOL isFirstFile ;  /* the first block of the first file of a run is the pilot block of this run */

@@ -136,6 +136,8 @@ void saHelp (void)
     "                                       interleaved         paired reads in one file\n"
     "                                       Adaptor1=<seq>      read-1 exit adaptor [default: auto-detected]\n"
     "                                       Adaptor2=<seq>      read-2 exit adaptor [default: auto-detected]\n"
+    "                                       jump5read1=<n>      ignore the first n bases of read-1 [default: 0]\n"
+    "                                       jump5read2=<n>      ignore the first n bases of read-2 [default: 0]\n"
     "                                       species=worm        worm case: report trans-spliced leaders SL1-12\n"
     "                             Example rConfig file:\n"
     "                               lib1_R1.fastq.gz+lib1_R2.fastq.gz  sample_A  RNA\n"
@@ -223,6 +225,8 @@ void saHelp (void)
     "                             [default: auto-detected from GT-AG/CT-AC ratio]\n"
     "  --adaptor1 <SEQ>         Read-1 exit adaptor sequence (auto-detected if omitted)\n"
     "  --adaptor2 <SEQ>         Read-2 exit adaptor sequence (auto-detected if omitted)\n"
+    "  --jump5read1 <INT>       Ignore the first INT bases of read-1 [default: 0], rarely needed\n"
+    "  --jump5read2 <INT>       Ignore the first INT bases of read-2 [default: 0], rarely needed\n"
     "\n"
   ) ;
 

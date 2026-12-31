@@ -481,7 +481,7 @@ static int alignFormatLeftOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna, 
 {
   int x1 = up->x1 ;
   int slBonus = 4 ;
-  int leftClip = up->leftClip ;  /* already initialized to jump5 */
+  int leftClip = up->leftClip ;  /* already initialized to 0 */
   BOOL doUpper = FALSE ;
   BOOL isFirst = FALSE ;
   char buf[32] = {0} ;
@@ -2856,9 +2856,7 @@ static void  alignDoRegisterOnePair (const PP *pp, BB *bb, BigArray aaa, Array a
 	{
 	  dna = ap->read & 0x1 ? dna2 : dna1 ;
 	  ap->next = 0 ; /* now used to flag repeated genes */
-	  ap->leftClip = ((ap->read & 0x1) ? bb->rc.jump5r2 : bb->rc.jump5r1) ;
-	  if (ap->leftClip > arrayMax (dna))
-	    ap->leftClip = 0 ;
+	  ap->leftClip = 0 ; /* the jump5 bases are already removed by the parsers */
 	  ap->rightClip = arrayMax (dna) ;
 	  int mult = bb->multiplicity ? arr (bb->multiplicity, read1, int) : 1 ;
 	  if (ap->x1 > 1 && ap->x1 == ap->chainX1)

@@ -432,6 +432,29 @@ static BOOL parseOnePair (DnaFormat format, char *namBuf
 
 /**************************************************************/
 /* parse a fasta buffer into an array of DNA */ 
+/* --jump5read1, --jump5read2: remove the first bases of a read
+ * the single files and the interleaved files are treated in sa.parse.c: saScanVirtualDnasArrayCreate
+ */
+static void saJump5 (Array dna, Array qual, int jump5)
+{
+  Array aa[2] = {dna, qual} ;
+
+  if (jump5 > 0)
+    for (int i = 0 ; i < 2 ; i++)
+      if (aa[i] && arrayMax (aa[i]))
+	{
+	  int n = arrayMax (aa[i]) ;
+	  int k = jump5 < n ? jump5 : n ;
+	  unsigned char *cp = arrp (aa[i], 0, unsigned char) ;
+
+	  memmove (cp, cp + k, n - k) ;
+	  memset (cp + n - k, 0, k) ;
+	  arrayMax (aa[i]) = n - k ;
+	}
+} /* saJump5 */
+
+/********************************************************************************************************************/
+
 void saParseGzBuffer (const PP *pp, BB *bb)
 {
   if (bb->gzBuffer) /* fasta buffer */
@@ -465,12 +488,11 @@ void saParseGzBuffer (const PP *pp, BB *bb)
       
       while (parseOnePair (format, namBuf, ai, dna1, qual1, &line1, 0, 0, 0, 0)) 
 	{
-	  int nn1, n1 = arrayMax (dna1) ;
+	  int nn1, n1 ;
 	  int isRead2 = 0 ;
 	  char *cp ;
 	  
 	  bb->nSeqs++ ;
-	  bb->length += n1 ;
 	  bb->runStat.p.nReads++ ;
 
 	  switch (bb->rc.format)
@@ -493,6 +515,9 @@ void saParseGzBuffer (const PP *pp, BB *bb)
 	      break ;
 	    }
 	  
+	  saJump5 (dna1, qual1, isRead2 ? bb->rc.jump5r2 : bb->rc.jump5r1) ;
+	  n1 = arrayMax (dna1) ;
+	  bb->length += n1 ;
 	  if (isRead2) bb->runStat.p.nBase2 += n1 ;
 	  else  bb->runStat.p.nBase1 += n1 ;
 
@@ -1173,6 +1198,11 @@ int otherSequenceParser (const PP *pp, RC *rc, TC *tc, BB *bb, int isGenome)
     {
       int mult = 1 ;
       char *cr = namBuf + strlen (namBuf) ;
+      if (rc && ! isGenome)
+	{
+	  saJump5 (dna1, qual1, rc->jump5r1) ;
+	  saJump5 (dna2, qual2, rc->jump5r2) ;
+	}
       if (isGenome && targetClass == 'T')
 	{
 	  /* only keep transcrips called *.a   ||   .a|GENE=...|...  */

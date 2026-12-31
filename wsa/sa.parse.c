@@ -81,7 +81,7 @@ static Array saScanVirtualDnasArrayCreate (const PP *pp, BB *bb)
       unsigned char *cp = saParse->dnaBuffer + r->xDna ;
       int ln = r->dnaLn ;
       if (! ln) continue ;
-      int jump5 = (ii & 0x1 ? pp->jump5read2 : pp->jump5read1) ;
+      int jump5 = (ii & 0x1 ? bb->rc.jump5r2 : bb->rc.jump5r1) ;
       if (jump5)
 	{
 	  if (ln > jump5)
@@ -89,7 +89,7 @@ static Array saScanVirtualDnasArrayCreate (const PP *pp, BB *bb)
 	      ln -= jump5 ;
 	      for (int i = 0, j = jump5 ; i < ln ; i++, j++)
 		cp[i] = cp [j] ;
-	      cp[ln] = 0 ;
+	      memset (cp + ln, 0, jump5) ;
 	    }
 	  else
 	    ln = 0 ;

@@ -319,7 +319,7 @@ static int saFormatFromName (const char *nam, DnaFormat *formatp, BOOL *isInterl
 typedef struct fileOptStruct {
   DnaFormat format ;       /* 0: use the file name */
   BOOL interleaved ;
-  int jump5r1, jump5r2 ;
+  int jump5r1, jump5r2 ;   /* number of bases to jump at the 5 prime end of read 1 and read 2 */
 } FILEOPT ;
 
 typedef struct runOptStruct { /* explicit choices in the -I file, valid for the whole run */
@@ -337,6 +337,10 @@ static void saFileOptInit (const PP *pp, FILEOPT *fo)
   if (pp->fastc) fo->format = FASTC ;
   if (pp->sra) fo->format = SRA ;
   fo->interleaved = pp->interleaved ;
+  if (pp->jump5read1 < 0 || pp->jump5read2 < 0)
+    saUsage ("parameters --jump5read1 and --jump5read2 should be positive", 0, 0) ;
+  fo->jump5r1 = pp->jump5read1 ;
+  fo->jump5r2 = pp->jump5read2 ;
 } /* saFileOptInit */
 
 /*********************************************************************/
@@ -535,10 +539,10 @@ static void saParseOptions (PP *pp, char *cp, FILEOPT *fo, RUNOPT *ro, BOOL isPa
 	    saUsage (hprintf (0, "Two different species %s and %s are specified for the same run, %s", ro->species, cp + 8, where), 0, 0) ;
 	  ro->species = strnew (cp + 8, pp->h) ;
 	}
-      else if (sscanf (cp, "jump1=%d%c", &k, &dummy) == 1 && k >= 0) fo->jump5r1 = k ;
-      else if (sscanf (cp, "jump2=%d%c", &k, &dummy) == 1 && k >= 0) fo->jump5r2 = k ;
+      else if (! strncasecmp (cp, "jump5read1=", 11) && sscanf (cp + 11, "%d%c", &k, &dummy) == 1 && k >= 0) fo->jump5r1 = k ;
+      else if (! strncasecmp (cp, "jump5read2=", 11) && sscanf (cp + 11, "%d%c", &k, &dummy) == 1 && k >= 0) fo->jump5r2 = k ;
       else
-	saUsage (hprintf (0, "Unknown option %s in column 3, %s\n// please use: RNA DNA fasta fastq fastc interleaved Adaptor1=<seq> Adaptor2=<seq> species=worm jump1=<n> jump2=<n>"
+	saUsage (hprintf (0, "Unknown option %s in column 3, %s\n// please use: RNA DNA fasta fastq fastc interleaved Adaptor1=<seq> Adaptor2=<seq> species=worm jump5read1=<n> jump5read2=<n>"
 			  , cp, where), 0, 0) ;
 
       /* these properties are valid for all the files of the run */
