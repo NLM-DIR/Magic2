@@ -615,6 +615,7 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0) ;
 void saConfigIsIndexAccessible (PP *pp) ;
 void saConfigIsOutDirWritable (PP *pp) ;
 int saConfigCheckTargetIndex (PP *pp) ; 
+long int saIndexCountGBX (PP *pp, const char *fNam) ;
 Array saConfigGetRuns (PP *pp, Array runStats, int *nRunsToDop) ;
 BOOL saSanitizeRunName (const char *nam) ;
 BOOL saSanitizeDirName (const char *nam) ;

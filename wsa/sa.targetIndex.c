@@ -61,7 +61,7 @@ static void saTargetParseMatureMiRNA (PP *pp)
 } /* saTargetParseMatureMiRNA */
 
 /*************************************************************************************/
-/* check the existence of the target files
+/* if --createIndex, check the existence of the target files
  * identify their absolute file names
  * associate each file to a target class and to its optional parameters
  */
@@ -142,9 +142,16 @@ Array saTargetParseConfig (PP *pp)
 		       , line
 		       , tConfigFileName
 		       ) ;
-	  cr = filName (cp, 0, "r") ;
+	  /* the original files are only needed while creating the index
+	   * the aligner only reads the files inside the index directory, so the original files may be moved, zipped or removed
+	   */
+	  cr = pp->createIndex ? filName (cp, 0, "r") : cp ;
 	  if (! cr)
-	    messcrash ("\nCannot open the target file -t %s\n", cp) ;
+	    messcrash ("\nCannot open the target file %s\n at line %d of file -T %s\n try sortalign --help\n"
+		       , cp
+		       , line
+		       , tConfigFileName
+		       ) ;
 	  if (! dictAdd (fDict, cr, 0))
 	    messcrash ("\nDuplicate target file name %s\n at line %d of file -T %s\n try sortalign --help\n"
 		       , cr
@@ -1125,15 +1132,20 @@ void saTargetIndexCreate (PP *pp)
 	  10000000) pp->wiggle_step = 5 ;
       if (pp->bbG.length > 100000000) pp->wiggle_step = 10 ;
       
-      /* create short utility files in the IDX index directory */
+      /* create short utility files in the IDX index directory
+       * The last 3 columns allow the aligner to verify that the index is complete, see saConfigCheckTargetIndex
+       */
       ACEOUT ao = aceOutCreate (filName (pp->indexName, "/seedLength", "w") , 0, 0, h) ;
-      aceOutf (ao, "%s\t%d\t%d\t%d\t%d\t%ld\n# SeedLength\ttStep\tmaxTargetRepeats\twiggle_step\tGenome_length\n"
+      aceOutf (ao, "%s\t%d\t%d\t%d\t%d\t%ld\t%d\t%ld\t%ld\n# Version\tSeedLength\ttStep\tmaxTargetRepeats\twiggle_step\tGenome_length\tNumber_of_indexes\tGene_segments\tKnown_introns\n"
 	       , INDEXVERSION
 	       , pp->seedLength
 	       , pp->tStep
 	       , pp->maxTargetRepeats
 	       , pp->wiggle_step
 	       , pp->bbG.length
+	       , pp->nIndex
+	       , saIndexCountGBX (pp, "/geneBoxes.sortali")
+	       , saIndexCountGBX (pp, "/knownIntrons.sortali")
 	       ) ;
       
       /* copy the actual config file used to create the index, with absolute file names */

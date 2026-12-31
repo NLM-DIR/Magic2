@@ -130,9 +130,14 @@ int saGetGpuInfo (int *bestDevice)
  *  ── first invocation of the program ──────────────────────────────────
  *
  *  1.  saGetBestNumaNode()          [Linux only, guard with #ifdef __linux__]
- *        Measures CPU load across NUMA nodes (~100 ms).
- *        Returns the index of the least-loaded node, or 0 when there
- *        is only one node.  
+ *        Measures CPU load across the NUMA nodes that this process is
+ *        allowed to use (~200 ms, immediate if there is only one).
+ *        Returns the index of the least-loaded allowed node,
+ *        or -1 if no node can be used, then do not call numactl.
+ *
+ *      saGetNodeAllowedCpus()       [Linux only, guard with #ifdef __linux__]
+ *        Gives the list of the CPUs of this node that we may use, if a
+ *        batch system or taskset only gives us a part of the node.
  *
  *  ── second invocation (or first on non-NUMA / non-Linux) ─────────────
  *
@@ -190,24 +195,81 @@ int saGetGpuInfo (int *bestDevice)
  * Do not reduce below ~50 ms or the delta becomes noisy.             */
 #define SA_SAMPLE_US  200000 /* 200 ms */
 
+/* Maximum NUMA node index we will track. */
+#define SA_MAX_NODES  256
+
 typedef struct {
     unsigned long long user, nice, sys, idle, iowait, irq, softirq, steal ;
 } cpu_times_t ;
 
 /* ------------------------------------------------------------------ */
-/* Count nodeN entries under /sys/devices/system/node.
+/* Largest N in the nodeN entries under /sys/devices/system/node, plus one.
+ * The numbers of the nodes are not necessarily contiguous.
  * Returns 1 if the directory is absent (non-NUMA kernel, container).  */
 static int count_numa_nodes (void)
 {
     DIR *d = opendir ("/sys/devices/system/node") ;
     if (!d) return 1 ;
-    int count = 0, dummy ;
+    int count = 0, n ;
     struct dirent *e ;
     while ((e = readdir (d)))
-        if (sscanf (e->d_name, "node%d", &dummy) == 1)
-            count++ ;
+        if (sscanf (e->d_name, "node%d", &n) == 1 && n >= count)
+            count = n + 1 ;
     closedir (d) ;
+    if (count > SA_MAX_NODES) count = SA_MAX_NODES ;
     return count > 0 ? count : 1 ;
+}
+
+/* ------------------------------------------------------------------ */
+/* Parse a list in "0-7,16-23" format.
+ * Fills ids[], returns the count.                                     */
+static int parse_id_list (const char *cp, int *ids, int max_ids)
+{
+    int n = 0 ;
+    while (n < max_ids)
+      {
+        char *cq ;
+        while (*cp == ' ' || *cp == '\t' || *cp == ',') cp++ ;
+        if (*cp < '0' || *cp > '9') break ;
+        long a = strtol (cp, &cq, 10), b = a ;
+        if (*cq == '-') b = strtol (cq + 1, &cq, 10) ;
+        for (long i = a ; i <= b && n < max_ids ; i++)
+            ids[n++] = (int) i ;
+        cp = cq ;
+      }
+    return n ;
+}
+
+/* ------------------------------------------------------------------ */
+/* CPUs or memory nodes allowed to this process by the system (cgroup,
+ * batch system, taskset), from /proc/self/status.
+ * key is "Cpus_allowed_list:" or "Mems_allowed_list:"
+ * Sets allowed[id] = 1, returns the count.
+ * If the information is not available, everything is allowed.         */
+static int read_allowed (const char *key, char *allowed, int max_ids)
+{
+    int  n = 0, len = strlen (key) ;
+    char line[4096] ;
+    int  ids[SA_MAX_CPUS] ;
+    FILE *f = fopen ("/proc/self/status", "r") ;
+
+    memset (allowed, 0, max_ids) ;
+    if (f)
+      {
+        while (fgets (line, sizeof (line), f))
+            if (!strncmp (line, key, len))
+              {
+                int k = parse_id_list (line + len, ids, SA_MAX_CPUS) ;
+                for (int i = 0 ; i < k ; i++)
+                    if (ids[i] < max_ids)
+                      { allowed[ids[i]] = 1 ; n++ ; }
+                break ;
+              }
+        fclose (f) ;
+      }
+    if (! n)
+      { memset (allowed, 1, max_ids) ; n = max_ids ; }
+    return n ;
 }
 
 /* ------------------------------------------------------------------ */
@@ -224,23 +286,7 @@ static int node_cpu_list (int node, int *cpu_ids, int max_ids)
     char line[4096] ;
     int  n = 0 ;
     if (fgets (line, sizeof (line), f))
-      {
-        char *tok = line ;
-        while (tok && n < max_ids)
-          {
-            char *comma = strchr (tok, ',') ;
-            if (comma) *comma = '\0' ;
-            char *dash  = strchr (tok, '-') ;
-            if (dash)
-              { int a = atoi (tok), b = atoi (dash + 1) ;
-                for (int i = a ; i <= b && n < max_ids ; i++)
-                    cpu_ids[n++] = i ;
-              }
-            else if (*tok >= '0' && *tok <= '9')
-                cpu_ids[n++] = atoi (tok) ;
-            tok = comma ? comma + 1 : NULL ;
-          }
-      }
+        n = parse_id_list (line, cpu_ids, max_ids) ;
     fclose (f) ;
     return n ;
 }
@@ -377,8 +423,14 @@ static long macos_available_ram_kb (void)
 /*
  * saGetBestNumaNode  [Linux only]
  * --------------------------------
- * Samples /proc/stat twice over ~100 ms, computes average CPU load per
+ * Samples /proc/stat twice over ~200 ms, computes average CPU load per
  * NUMA node, and returns the index of the least-loaded node.
+ *
+ * Only considers the nodes, and in each node the CPUs, that this process
+ * is allowed to use.  On a shared machine, a batch system often gives us
+ * only a part of the machine, and numactl refuses the other nodes.
+ * Returns -1 if there is no node with allowed CPUs and allowed memory:
+ * the caller should then run without numactl.
  *
  * This function exists only on Linux.  Wrap call sites with:
  *    #ifdef __linux__
@@ -389,24 +441,46 @@ static long macos_available_ram_kb (void)
 #ifdef __linux__
 int saGetBestNumaNode (void)
 {
-    int num_nodes = count_numa_nodes () ;
+    int  num_nodes = count_numa_nodes () ;
+    int  cpu_ids[SA_MAX_CPUS] ;
+    char cpu_ok[SA_MAX_CPUS] ;
+    char mem_ok[SA_MAX_NODES] ;
+    char node_ok[SA_MAX_NODES] ;
+    int  best_node = -1, nok = 0 ;
+
     if (num_nodes <= 1)
         return 0 ;   /* nothing to choose between */
+
+    /* Select the nodes where we may use the memory and at least one CPU. */
+    read_allowed ("Cpus_allowed_list:", cpu_ok, SA_MAX_CPUS) ;
+    read_allowed ("Mems_allowed_list:", mem_ok, SA_MAX_NODES) ;
+    for (int node = 0 ; node < num_nodes ; node++)
+      {
+        int ncpus = mem_ok[node] ? node_cpu_list (node, cpu_ids, SA_MAX_CPUS) : 0 ;
+        node_ok[node] = 0 ;
+        for (int i = 0 ; i < ncpus ; i++)
+            if (cpu_ids[i] < SA_MAX_CPUS && cpu_ok[cpu_ids[i]])
+                node_ok[node] = 1 ;
+        if (node_ok[node])
+          { nok++ ; best_node = node ; }
+      }
+    if (nok <= 1)
+        return best_node ;   /* no choice, do not wait */
 
     /* Snapshot buffers on the heap — ~64 KB total, not on the stack. */
     cpu_times_t *before = calloc (SA_MAX_CPUS, sizeof (cpu_times_t)) ;
     cpu_times_t *after  = calloc (SA_MAX_CPUS, sizeof (cpu_times_t)) ;
     if (!before || !after)
-      { free (before) ; free (after) ; return -1 ; }
+      { free (before) ; free (after) ; return best_node ; }
 
     int num_cpus = read_proc_stat (before, SA_MAX_CPUS) ;
     if (num_cpus < 1)
-      { free (before) ; free (after) ; return -1 ; }
+      { free (before) ; free (after) ; return best_node ; }
 
-    usleep (SA_SAMPLE_US) ;    /* 100 ms — only cost of this function */
+    usleep (SA_SAMPLE_US) ;    /* 200 ms — only cost of this function */
 
     if (read_proc_stat (after, SA_MAX_CPUS) < 1)
-      { free (before) ; free (after) ; return -1 ; }
+      { free (before) ; free (after) ; return best_node ; }
 
     double usage[SA_MAX_CPUS] ;
     for (int c = 0 ; c < num_cpus ; c++)
@@ -414,21 +488,19 @@ int saGetBestNumaNode (void)
     free (before) ;
     free (after) ;
 
-    /* Find the node with the lowest mean CPU utilisation. */
-    int    best_node = 0 ;
-    double min_avg   = 101.0 ;   /* sentinel above any real value */
-    int    cpu_ids[SA_MAX_CPUS] ;
+    /* Find the allowed node with the lowest mean utilisation of its allowed CPUs. */
+    double min_avg = 101.0 ;   /* sentinel above any real value */
 
     for (int node = 0 ; node < num_nodes ; node++)
       {
+        if (! node_ok[node]) continue ;
         int ncpus = node_cpu_list (node, cpu_ids, SA_MAX_CPUS) ;
-        if (ncpus == 0) continue ;
 
         double sum = 0.0 ;
         int    counted = 0 ;
         for (int i = 0 ; i < ncpus ; i++)
           { int c = cpu_ids[i] ;
-            if (c >= 0 && c < num_cpus)
+            if (c >= 0 && c < num_cpus && cpu_ok[c])
               { sum += usage[c] ; counted++ ; }
           }
         if (counted == 0) continue ;
@@ -439,6 +511,41 @@ int saGetBestNumaNode (void)
       }
 
     return best_node ;
+}
+
+/*
+ * saGetNodeAllowedCpus  [Linux only]
+ * -----------------------------------
+ * If this process is only allowed to use a part of the CPUs of this node,
+ * write their list in buf, for example "0-3,8", and return their number.
+ * Otherwise return 0, and simply bind to the whole node.
+ *
+ * This is needed because "numactl --cpunodebind=N" resets the affinity to all
+ * the CPUs of the node, hence we would invade the CPUs given to other jobs.
+ */
+int saGetNodeAllowedCpus (int node, char *buf, int size)
+{
+    int  cpu_ids[SA_MAX_CPUS] ;
+    char cpu_ok[SA_MAX_CPUS] ;
+    int  ncpus = node_cpu_list (node, cpu_ids, SA_MAX_CPUS) ;
+    int  n = 0, len = 0 ;
+
+    read_allowed ("Cpus_allowed_list:", cpu_ok, SA_MAX_CPUS) ;
+    for (int i = 0 ; i < ncpus ; i++)
+        if (cpu_ids[i] < SA_MAX_CPUS && cpu_ok[cpu_ids[i]])
+            cpu_ids[n++] = cpu_ids[i] ;
+    if (n == 0 || n == ncpus)
+        return 0 ;
+
+    buf[0] = 0 ;
+    for (int i = 0, j ; i < n ; i = j)
+      {
+        for (j = i + 1 ; j < n && cpu_ids[j] == cpu_ids[j-1] + 1 ; j++) ;
+        if (len + 32 > size)
+            return 0 ;
+        len += sprintf (buf + len, j > i + 1 ? "%s%d-%d" : "%s%d", len ? "," : "", cpu_ids[i], cpu_ids[j-1]) ;
+      }
+    return n ;
 }
 #endif  /* __linux__ */
 

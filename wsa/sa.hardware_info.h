@@ -63,14 +63,13 @@ int saGetGpuInfo (int *bestDevice) ;
  *   #ifdef __linux__
  *   if (numactl_is_available && !already_under_numactl)
  *     {
- *       int node = saGetBestNumaNode () ;   // ~100 ms
+ *       int node = saGetBestNumaNode () ;   // ~200 ms
  *       if (node >= 0)
  *         {
  *           // build "numactl --cpunodebind=N --membind=N ./prog ..." 
- *           // and re-exec via system() or execv()
- *           return system (cmd) ;
+ *           // and re-exec via execvp(), which gives access to the exit code
  *         }
- *       // node == -1: single-node machine, fall through
+ *       // node == -1: no allowed node, fall through
  *     }
  *   #endif
  *
@@ -89,12 +88,14 @@ int saGetGpuInfo (int *bestDevice) ;
 /*
  * saGetBestNumaNode  [Linux only]
  *
- * Measures CPU load across NUMA nodes (~100 ms) and returns the index
- * of the least-loaded node.
+ * Measures CPU load across the NUMA nodes that this process is allowed to
+ * use (~200 ms, immediate if there is only one) and returns the index
+ * of the least-loaded allowed node.
  *
  * Return value:
  *    >= 0   pass this to:  numactl --cpunodebind=<N> --membind=<N>
- *    -1     only one NUMA node present, or topology unreadable;
+ *           (0 on a single-node machine)
+ *    -1     no node with allowed CPUs and allowed memory;
  *           skip the numactl re-exec and continue directly.
  *
  * Call only on Linux, only when numactl is available, and only before
@@ -102,6 +103,15 @@ int saGetGpuInfo (int *bestDevice) ;
  */
 #ifdef __linux__
 int saGetBestNumaNode (void) ;
+
+/*
+ * saGetNodeAllowedCpus  [Linux only]
+ *
+ * If a batch system or taskset only gives us a part of the CPUs of the node,
+ * fills buf with their list, to be passed to: numactl --physcpubind=<list>
+ * and returns their number.  Returns 0 if we may use the whole node.
+ */
+int saGetNodeAllowedCpus (int node, char *buf, int size) ;
 #endif
 
 /*

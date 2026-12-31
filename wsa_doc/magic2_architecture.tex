@@ -241,6 +241,8 @@ and counts the number of CPUs, nodes and any GPU.
 Then Magic2 re-spawns itself and
 binds to the least-loaded node, and, if present, the least busy GPU,
 minimising cross-node memory traffic.
+On a shared machine, only the nodes and the CPUs allowed to the process, for
+example by a batch system, are considered.
 Users do not need to set a thread count; Magic2 manages all concurrency
 automatically and continuously monitors its usage of memory
 by varying the number of datablocks processed in parallel.

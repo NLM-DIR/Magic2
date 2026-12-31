@@ -807,33 +807,102 @@ void saRunParPublish (BB *bb, RUNPAR *rp)
 /*********************************************************************/
 /*********************************************************************/
 
+/* An index may be incomplete, for example if its copy was interrupted
+ * stop, rather than silently export wrong results
+ */
+static void saIndexIsIncomplete (PP *pp, const char *fNam, long int nExpected, long int nFound, const char *what)
+{
+  messcrash ("\nThe index %s is incomplete: file %s is missing or truncated, expected %ld %s, found %ld\n Please copy again the whole directory or run again --createIndex\n"
+	     , pp->indexName
+	     , fNam
+	     , nExpected
+	     , what
+	     , nFound
+	     ) ;
+} /* saIndexIsIncomplete */
+
+/*********************************************************************/
+/* number of gene segments, or of known introns, in the binary file fNam of the index, zero if there is no such file */
+long int saIndexCountGBX (PP *pp, const char *fNam)
+{
+  struct stat st ;
+  const char *cp = filName (pp->indexName, fNam, "rb") ;
+
+  return cp && ! stat (cp, &st) ? st.st_size / sizeof (GBX) : 0 ;
+} /* saIndexCountGBX */
+
+/*********************************************************************/
 /* check the completeness of the target index directory
+ * The file seedLength, written last in saTargetIndexCreate, contains the parameters of the index
+ * and the number of index files, gene segments, and known introns that we must find
  */
 int saConfigCheckTargetIndex (PP *pp)
 {
   AC_HANDLE h = ac_new_handle () ;
   BOOL ok = TRUE ;
-  int k = 0 ;
+  int NN = 0, nIndex = 0 ;
   char *cp ;
-  int NN = 0 ;
-  while (1)
+
+  if (1)
     {
-      char *fNam = hprintf (h, "/cws.sortali.%d", k) ;
-      k++ ;
-      cp = filName (pp->indexName, fNam, "rb") ;
-      if (cp)
+      char *fNam = filName (pp->indexName, "/seedLength", "r") ;
+      BOOL ok = FALSE ;
+      int maxTargetRepeats = pp->maxTargetRepeats ;
+      ACEIN ai = 0 ;
+
+      if (! fNam) /* otherwise aceInCreate would read stdin and wait forever */
+	messcrash ("\nThe file %s/seedLength is missing, please run again --createIndex\n", pp->indexName) ;
+      fNam = strnew (fNam, h) ;
+      ai = aceInCreate (fNam , 0, h) ;
+      if (ai && aceInCard (ai))
 	{
-	  NN++;
-	  if (NN == 1)
+	  int nSegments = 0, nIntrons = 0 ;
+	  char *cp = aceInWord (ai) ;
+	  if (! cp || strcmp (cp, INDEXVERSION))
+	    messcrash ("\nThis index is from a previous version of the program, please run again --createIndex", cp ? cp : "NULL") ;
+	  aceInStep (ai, '\t') ;
+	  ok = aceInInt (ai, &(pp->seedLength)) ;
+	  aceInStep (ai, '\t') ;
+	  ok = ok && aceInInt (ai, &(pp->tStep)) ;
+	  aceInStep (ai, '\t') ;
+	  ok = ok && aceInInt (ai, &(pp->maxTargetRepeats)) ;
+	  if (maxTargetRepeats > 0  && pp->maxTargetRepeats > maxTargetRepeats)
+	    pp->maxTargetRepeats = maxTargetRepeats ;
+	  if (! pp->wiggle_step)
+	    pp->wiggle_step = 10 ;
+	  aceInStep (ai, '\t') ; aceInWord (ai) ; /* wiggle_step, not used */
+	  aceInStep (ai, '\t') ; aceInWord (ai) ; /* genome length, not used */
+	  aceInStep (ai, '\t') ;
+	  if (aceInInt (ai, &nIndex)) /* these columns were added on 2026_12_31, they are missing in older indexes */
 	    {
-	      char *cq = cp + strlen(cp) - 2 ;
-	      *cq = 0 ;
-	      pp->tFileBinaryCwsName = strnew (cp, pp->h) ;
+	      aceInStep (ai, '\t') ;
+	      if (aceInInt (ai, &nSegments) && nSegments != saIndexCountGBX (pp, "/geneBoxes.sortali"))
+		saIndexIsIncomplete (pp, "geneBoxes.sortali", nSegments, saIndexCountGBX (pp, "/geneBoxes.sortali"), "gene segments") ;
+	      if (nSegments && ! filName (pp->indexName, "/geneNames.sortali", "rb"))
+		saIndexIsIncomplete (pp, "geneNames.sortali", 1, 0, "file") ;
+	      aceInStep (ai, '\t') ;
+	      if (aceInInt (ai, &nIntrons) && nIntrons != saIndexCountGBX (pp, "/knownIntrons.sortali"))
+		saIndexIsIncomplete (pp, "knownIntrons.sortali", nIntrons, saIndexCountGBX (pp, "/knownIntrons.sortali"), "introns") ;
 	    }
 	}
-      else
-	break ;
+      if (! ok)
+	messcrash ("Cannot read the index file %s", fNam) ;
     }
+
+  /* the files are numbered 0 to nIndex - 1, in older indexes nIndex is not known, we count the files */
+  while ((! nIndex || NN < nIndex) && (cp = filName (pp->indexName, hprintf (h, "/cws.sortali.%d", NN), "rb")))
+    {
+      NN++ ;
+      if (NN == 1)
+	{
+	  char *cq = cp + strlen(cp) - 2 ;
+	  *cq = 0 ;
+	  pp->tFileBinaryCwsName = strnew (cp, pp->h) ;
+	}
+    }
+  if (nIndex && NN != nIndex)
+    messcrash ("\nThe index %s is incomplete: file cws.sortali.%d is missing, expected %d files, cws.sortali.0 to cws.sortali.%d\n Please copy again the whole directory or run again --createIndex\n"
+	       , pp->indexName, NN, nIndex, nIndex - 1) ;
   if (NN != 1 && NN != 2 && NN != 4 && NN != 8 && NN != 16 && NN != 32 && NN != 64)
     messcrash ("The number of indexes NN=%d must be  a power of 2, say 1 2 4 8 ...", NN) ;
 
@@ -872,40 +941,6 @@ int saConfigCheckTargetIndex (PP *pp)
     ok = FALSE ;
   if (!ok)
     saUsage ("Some of the target binary index files are missing, please run sortalign --createIndex <indexName> ", 0, 0) ;
-  
-
-  if (1)
-    {
-      char *fNam = filName (pp->indexName, "/seedLength", "r") ;
-      ACEIN ai = aceInCreate (fNam , 0, h) ;
-      BOOL ok = FALSE ;
-      int maxTargetRepeats = pp->maxTargetRepeats ;
-      if (ai && aceInCard (ai))
-	{
-	  char *cp = aceInWord (ai) ;
-	  if (! cp || strcmp (cp, INDEXVERSION))
-	    messcrash ("\nThis index is from a previous version of the program, please run again --createIndex", cp ? cp : "NULL") ;
-	  aceInStep (ai, '\t') ;
-	  ok = aceInInt (ai, &(pp->seedLength)) ;
-	  aceInStep (ai, '\t') ;
-	  ok = aceInInt (ai, &(pp->tStep)) ;
-	  aceInStep (ai, '\t') ;
-	  ok = aceInInt (ai, &(pp->maxTargetRepeats)) ;
-	  if (maxTargetRepeats > 0  && pp->maxTargetRepeats > maxTargetRepeats)
-	    pp->maxTargetRepeats = maxTargetRepeats ;
-	  if (! pp->wiggle_step)
-	    pp->wiggle_step = 10 ;
-	  if (! pp->wiggle_step)
-	    {
-	      aceInStep (ai, '\t') ;
-	      aceInInt (ai, &(pp->wiggle_step)) ;
-	      if (! pp->wiggle_step)
-		pp->wiggle_step = 10 ;
-	    }
-	}
-      if (! ok)
-	messcrash ("Cannot read the index file %s", fNam) ;
-    }
   
   if (!pp->iStep)   /* pp->tStep is always even */
     pp->iStep = (pp->tStep > 1 ? pp->tStep / 1 : 1) ;  // was tStep/2 but this is negative on iRefSeq

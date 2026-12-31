@@ -1966,7 +1966,7 @@ int main (int argc, const char *argv[])
   /*
    * NUMA (Non-Uniform Memory Access) machines have several nodes, each with many CPUs.
    * Moving data across nodes is slow and costly.
-   * This module finds the node with the least number of running threads
+   * This module finds, among the nodes that we are allowed to use, the least busy node
    * and relaunches the program pinned to that node,
    * adding --numactl to the command line to prevent recursion.
    *
@@ -1983,11 +1983,10 @@ int main (int argc, const char *argv[])
       isExecutableInPath ("numactl")   /* see w1/utils.c */
       )
     {
-      int node    = saGetBestNumaNode () ;   /* -1 on single-node machine */
+      int node    = saGetBestNumaNode () ;   /* 0 on single-node machine, -1 if no node is allowed */
+      char cpus[4096] ;
       int bestGpu = -1 ;
       int ngpu    = (request_GPU ? saGetGpuInfo (&bestGpu) : 0) ;
-
-      if (node == -1) node = 0 ;    /* ~200 ms, always respawn for consistency */
 
       if (node >= 0 || ngpu > 0)   
 	{
@@ -2020,7 +2019,10 @@ int main (int argc, const char *argv[])
 	  if (node >= 0)
 	    {
 	      args[nArgs++] = "numactl" ;
-	      args[nArgs++] = hprintf (h, "--cpunodebind=%d", node) ;
+	      if (saGetNodeAllowedCpus (node, cpus, sizeof (cpus))) /* we may only use a part of this node */
+		args[nArgs++] = hprintf (h, "--physcpubind=%s", cpus) ;
+	      else
+		args[nArgs++] = hprintf (h, "--cpunodebind=%d", node) ;
 	      args[nArgs++] = hprintf (h, "--membind=%d", node) ;
 	    }
 
