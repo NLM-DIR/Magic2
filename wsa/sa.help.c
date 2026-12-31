@@ -136,6 +136,7 @@ void saHelp (void)
     "                                       interleaved         paired reads in one file\n"
     "                                       Adaptor1=<seq>      read-1 exit adaptor [default: auto-detected]\n"
     "                                       Adaptor2=<seq>      read-2 exit adaptor [default: auto-detected]\n"
+    "                                       strand=<MODE>       forward, reverse or unstranded [default: auto-detected]\n"
     "                                       jump5read1=<n>      ignore the first n bases of read-1 [default: 0]\n"
     "                                       jump5read2=<n>      ignore the first n bases of read-2 [default: 0]\n"
     "                                       species=worm        worm case: report trans-spliced leaders SL1-12\n"

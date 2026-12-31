@@ -1140,8 +1140,12 @@ ACEOUT aceOutCreate (const char *outFileName, const char *suffix, BOOL gzo, AC_H
 /* return number of characters used to write this number */
 int aceOutInt (ACEOUT ao, int nn)
 {
-  char buf[128] ;
-  int k = fast_itoa (buf, nn) ;
+  char buf[32] ;
+  int k = 0 ;
+
+  if (nn < 0)
+    buf[k++] = '-' ;
+  k += fast_itoa (buf + k, nn < 0 ? - (unsigned int) nn : (unsigned int) nn) ;
   aceOut (ao, buf) ;
   return k ;
 } /* aceOutInt */

@@ -358,10 +358,7 @@ static void wiggleExportOne (const PP *pp, int nw, int type, WIG *wigp, AC_HANDL
   int chromMax = dictMax (pp->bbG.dict) + 1 ;
   int run = nw / (2 * chromMax) ;
   int chrom = (nw % (2 * chromMax)) ;
-  long int np = array(pp->runStats, run, RunSTAT).gt_ag_Support ;
-  long int nm = array(pp->runStats, run, RunSTAT).ct_ac_Support ;
-  BOOL doFlip = (pp->antiStrand || (! pp->strand && nm > 3 && 100L * nm > 80L * (nm+np))) ;
-  char flip = doFlip ? 0x1 : 0x0 ;  ;  
+  char flip = saRunStrand (pp, run) < 0 ? 0x1 : 0x0 ;  /* same rule as for the introns */
   char strand = ( nw & 0x1) ^ flip ? 'r' : 'f' ;
   long int iMax = 0 ;
   long int cumuls[8] = {0} ;

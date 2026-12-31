@@ -102,6 +102,7 @@ typedef struct runParamStruct {  /* one per run, imposed by the user or fixed by
   int isRna ;                    /* 2: user defined RNA, -2: user defined DNA, 1: autodefined RNA, -1 autodefined DNA, 0: not yet known */
   BOOL isWorm ;                  /* --species worm or species=worm in the -I file: search the trans-spliced leaders */
   int errCost ;
+  int strand ;                   /* imposed by the user, 1: forward, -1: reverse, 2: unstranded, 0: not specified */
   BOOL shortMode ;
   int minAli[2], minScore[2] ;   /* 0: long targets, 1: short targets */
 } RUNPAR ;
@@ -262,7 +263,7 @@ typedef struct bStruct {
   BOOL isPilot ;      /* this block fixes the parameters of its run */
   BOOL isWorm ;       /* search the trans-spliced leaders */
   BOOL isRunRepeated ;
-  BOOL lostReadNaming ;
+  BOOL lostReadNaming ;  /* identical reads are merged and renamed zz.<lane>.<number>#<multiplicity> */
   BOOL shortMode ;
   int isRna ; /* 2: user defined RNA, -2: user defined DNA, 1: autodefined RNA, -1 autodefined DNA */
 
@@ -387,7 +388,7 @@ typedef struct pStruct {
   BOOL sam, bam, hitsFormat, tabular, blink ;
   BOOL bigWig, wigBF, wigAZ, noWig ;
   BOOL exportSamSequence, exportSamQuality, qualityFactors ;
-  BOOL strand, antiStrand ;
+  int strand ;  /* --strand, 1: forward, -1: reverse, 2: unstranded, 0: computed at the end of each run, see saRunStrand */
   BOOL isDna, isRna ;
   int bonus[256] ;        /* class bonus, in units of errCost, chosen while creating the index, then read in IDX/tConfig */
   BOOL smallClass[256] ;  /* TRUE if the class is small, only used while creating the index */
@@ -480,7 +481,7 @@ typedef struct alignStruct {
   int targetClass ;
   int chrom ;
   int a0, x0 ;  /* coordinate of the hit before extension */
-  int a1, a2 ;  /* bio position in chrom, a1 < a2 on minus strand */
+  int a1, a2 ;  /* bio position in chrom, a1 > a2 on minus strand */
   int x1, x2 ;  /* bio position in read, x1 < x2 always */
   int chain, chainX1, chainX2, chainA1, chainA2 ;
   int id, previous, next ;
@@ -617,6 +618,8 @@ void saConfigCleanIndexDir (PP *pp) ;
  * isRna: >=0: favor introns, search polyAs, export gene expression
  *        <0: none of the above, disfavor deletions.
  */
+int saStrandFromName (const char *nam) ;                 /* forward: 1, reverse: -1, unstranded: 2, otherwise 0 */
+int saRunStrand (const PP *pp, int run) ;               /* 1: forward, -1: reverse, 0: unstranded or not known */
 void saRunParInit (Array users) ;                 /* register the choices of the user, one RUNPAR per run */
 void saRunParWait (BB *bb, RUNPAR *rp) ;          /* the pilot block proceeds, the other blocks wait for its choices */
 void saRunParPublish (BB *bb, RUNPAR *rp) ;       /* called once by the pilot, releases the other blocks */
@@ -688,7 +691,8 @@ void saWiggleCumulate (const PP *pp, BB *bb) ;
 GeneCounts saWiggleExport (PP *pp) ;
 
 /* sa.tabular */
-void saExportTabular (const PP *pp, BB *bb) ;
+ACEOUT saTabularCreateFile (const PP *pp, int run, AC_HANDLE h) ;
+void saExportTabular (ACEOUT ao, const PP *pp, BB *bb) ;
 
 /* sa.stats */
 void saRunStatExport (const PP *pp, int run, GeneCounts gcs) ;

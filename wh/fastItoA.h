@@ -21,43 +21,44 @@ static const char digit_pairs[200] = {
 };
 
 // Fast path for most values (< 100), fallback for larger
-// Buffer must have ≥12 bytes
+// Buffer must have >= 12 bytes
+// The number is zero terminated, the returned value is the number of digits, as in sprintf
 
 static inline int fast_itoa (char *buf, unsigned int v)
 {
+  if (v < 10u)
+    {
+      buf[0] = '0' + v ; buf[1] = 0 ;
+      return 1 ;
+    }
   if (v < 100u)
     {
-      // Most common case — 0..99
+      // Most common case
       const char *p = digit_pairs + v * 2 ;
-      buf[0] = p[0] ;
-      if (v < 10u) return 1 ; /* single digit */
-      buf[1] = p[1] ;
-
+      buf[0] = p[0] ; buf[1] = p[1] ; buf[2] = 0 ;
       return 2 ;
     }
 
-  /* larger numbers, double-digit steps */
-  char *p = buf + 11;
-  p-- ;
+  /* larger numbers, double-digit steps, at most 10 digits + the terminal zero */
+  char tmp[12] ;
+  char *p = tmp + 11 ;
+  *p = 0 ;
   
   while (v >= 100u)
     {
-      unsigned idx = (v % 100u) << 1 ;
-      p -= 2 ;
-      *(unsigned short *)p = *(const unsigned short *)(digit_pairs + idx);
+      const char *pair = digit_pairs + 2 * (v % 100u) ;
+      *--p = pair[1] ;
+      *--p = pair[0] ;
       v /= 100u ;
     }
 
-  /*  Remainder */
-  if (v > 0)
-    {
-      const char *pair = digit_pairs + v * 2 ;
-      *--p = pair[1] ;
-      if (v >= 10) *--p = pair[0] ;
-    }
+  /*  Remainder: 1 to 99 */
+  const char *pair = digit_pairs + 2 * v ;
+  *--p = pair[1] ;
+  if (v >= 10u) *--p = pair[0] ;
   
-  int len = buf + 12 - p ;
-  __builtin_memmove(buf, p, len) ;
+  int len = tmp + 11 - p ;
+  __builtin_memcpy (buf, p, len + 1) ;
   return len ;
 } /* fast_itoa */
 

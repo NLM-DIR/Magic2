@@ -730,8 +730,14 @@ BOOL saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
 	      k++ ;
 	    }
 	  array (dnas, jj, Array) = di ;
-	  sprintf (buf, "s.%d#%d", jj, k) ;
-	  dictAdd (newDict, buf, 0) ;
+	  if (jj) /* jj = 0 is the empty record */
+	    { /* the block number, bb->lane, makes the name unique in the run */
+	      int nn = 0 ;
+	      sprintf (buf, "zz.%d.%d#%d", bb->lane, jj, k) ;
+	      dictAdd (newDict, buf, &nn) ;
+	      if (nn != jj)
+		messcrash ("Bad numbering of the merged reads: %d != %d", nn, jj) ;
+	    }
 	  array (bb->multiplicity, 2*jj, int) = k ;
 	  array (bb->multiplicity, 2*jj+1, int) = k ;
 	  jj++ ;

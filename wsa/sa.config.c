@@ -326,6 +326,7 @@ typedef struct runOptStruct { /* explicit choices in the -I file, valid for the 
   int isRna ;              /* 2: RNA, -2: DNA, 0: not specified */
   const char *adaptor1, *adaptor2 ;
   const char *species ;
+  int strand ;             /* 1: forward, -1: reverse, 2: unstranded, 0: not specified */
 } RUNOPT ;
 
 static void saFileOptInit (const PP *pp, FILEOPT *fo)
@@ -451,6 +452,7 @@ static void saConfigRunPar (PP *pp, Array runOpts)
       const char *w2 = ro->adaptor2 ? hprintf (h, "Adaptor2= in file -I %s", pp->inConfigFileName) : "parameter --adaptor2" ;
       
       up->isRna = ro->isRna ? ro->isRna : (pp->isRna ? 2 : (pp->isDna ? -2 : 0)) ;
+      up->strand = ro->strand ? ro->strand : pp->strand ;
       up->isWorm = ro->species ? ! strcasecmp (ro->species, "worm") : pp->isWorm ; /* same rule as --species */
       if (up->isWorm && ! pp->SLs)
 	saSlInit (pp) ;
@@ -533,6 +535,12 @@ static void saParseOptions (PP *pp, char *cp, FILEOPT *fo, RUNOPT *ro, BOOL isPa
       else if (! strcasecmp (cp, "DNA")) isRna = -2 ;
       else if (! strncasecmp (cp, "Adaptor1=", 9)) { adaptorp = &(ro->adaptor1) ; cp += 9 ; }
       else if (! strncasecmp (cp, "Adaptor2=", 9)) { adaptorp = &(ro->adaptor2) ; cp += 9 ; }
+      else if (! strncasecmp (cp, "strand=", 7) && (k = saStrandFromName (cp + 7)))
+	{
+	  if (ro->strand && ro->strand != k)
+	    saUsage (hprintf (0, "Two different strands are specified for the same run, %s", where), 0, 0) ;
+	  ro->strand = k ;
+	}
       else if (! strncasecmp (cp, "species=", 8) && cp[8])
 	{
 	  if (ro->species && strcasecmp (ro->species, cp + 8))
@@ -542,7 +550,7 @@ static void saParseOptions (PP *pp, char *cp, FILEOPT *fo, RUNOPT *ro, BOOL isPa
       else if (! strncasecmp (cp, "jump5read1=", 11) && sscanf (cp + 11, "%d%c", &k, &dummy) == 1 && k >= 0) fo->jump5r1 = k ;
       else if (! strncasecmp (cp, "jump5read2=", 11) && sscanf (cp + 11, "%d%c", &k, &dummy) == 1 && k >= 0) fo->jump5r2 = k ;
       else
-	saUsage (hprintf (0, "Unknown option %s in column 3, %s\n// please use: RNA DNA fasta fastq fastc interleaved Adaptor1=<seq> Adaptor2=<seq> species=worm jump5read1=<n> jump5read2=<n>"
+	saUsage (hprintf (0, "Unknown option %s in column 3, %s\n// please use: RNA DNA fasta fastq fastc interleaved Adaptor1=<seq> Adaptor2=<seq> strand=<forward|reverse|unstranded> species=worm jump5read1=<n> jump5read2=<n>"
 			  , cp, where), 0, 0) ;
 
       /* these properties are valid for all the files of the run */
@@ -705,6 +713,44 @@ void saRunParDestroy (void)
   ac_free (runPars) ;
   pthread_mutex_unlock (&runParMutex) ;
 } /* saRunParDestroy */
+
+/*********************************************************************/
+
+int saStrandFromName (const char *nam)
+{
+  if (nam && ! strcasecmp (nam, "forward")) return 1 ;
+  if (nam && ! strcasecmp (nam, "reverse")) return -1 ;
+  if (nam && ! strcasecmp (nam, "unstranded")) return 2 ;
+  return 0 ;
+} /* saStrandFromName */
+
+/*********************************************************************/
+/* Strand of a run, called while exporting the run, when all its reads are aligned
+ * The choice of the user prevails, otherwise we count the introns supported by the reads
+ *    gt_ag > 60% : forward,  gt_ag < 40% : reverse,  otherwise unstranded
+ * This is the only place where these limits are defined
+ *   they are valid for the introns, the coverage plots and the gene expression
+ */
+int saRunStrand (const PP *pp, int run)
+{
+  RUNPAR rp ;
+
+  saRunParGet (run, &rp) ;
+  if (rp.strand)
+    return rp.strand == 2 ? 0 : rp.strand ;
+
+  if (run >= 0 && run < arrayMax (pp->runStats))
+    {
+      long int np = arr (pp->runStats, run, RunSTAT).gt_ag_Support ;
+      long int nm = arr (pp->runStats, run, RunSTAT).ct_ac_Support ;
+
+      if (100 * np > 60 * (np + nm))
+	return 1 ;
+      if (100 * np < 40 * (np + nm) && nm > 3)
+	return -1 ;
+    }
+  return 0 ;
+} /* saRunStrand */
 
 /*********************************************************************/
 

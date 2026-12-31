@@ -849,41 +849,19 @@ static char *flipFeet (char *feet)
 static void saIntronStranding (PP *pp, int run, Array aa)
 {
   INTRON *zp ;
-  float minS = 100 ;
   int ii, iMax = arrayMax (aa) ;
-  float *s0 = pp->runStranding ;
-  long int np0 = 0, nm0 = 0 ;
-  if (! iMax)
-    return ;
+  RunSTAT *rs = arrayp (pp->runStats, run, RunSTAT) ;
+  long int np = rs->gt_ag_Support ;
+  long int nm = rs->ct_ac_Support ;
 
-  if (run)
-    {
-      int np = array(pp->runStats, run, RunSTAT).gt_ag_Support ;
-      int nm = array(pp->runStats, run, RunSTAT).ct_ac_Support ;
-      s0[run] = 100.0 * (np) / (np + nm + 0.0000001) ;
-      np0 += np ; nm0 += nm ;
-      if (pp->strand)
-	s0[run] = 100 ;
-      else if (pp->antiStrand)
-	s0[run] = 0 ;
-      array(pp->runStats, run, RunSTAT).intronStranding = s0[run] ;
-      if (s0[run] < minS) minS = s0[run] ;
-    }
-  /*
-  s0[0] = 100.0 * (np0 + 0.01) / (np0 + nm0 + 0.0000001) ;
-  if (pp->strand)
-    s0[0] = 100 ;
-  else if (pp->antiStrand)
-    s0[0] = 0 ;
-  */
-  
-  for (ii = 0, zp = arrp (aa, ii, INTRON) ; ii < iMax ; ii++, zp++)
-    {
-      if (s0[zp->run] < 40)
-	{  /* flip the whole run */
-	  int n = zp->n ; zp->n = zp->nR ; zp->nR = n ;
-	}
-    }
+  /* percentage measured in the data, reported in runStats, even if the user imposes the strand */
+  pp->runStranding[run] = rs->intronStranding = 100.0 * np / (np + nm + 0.0000001) ;
+
+  if (saRunStrand (pp, run) < 0) /* flip the whole run */
+    for (ii = 0, zp = iMax ? arrp (aa, 0, INTRON) : 0 ; ii < iMax ; ii++, zp++)
+      {
+	int n = zp->n ; zp->n = zp->nR ; zp->nR = n ;
+      }
   
   return ;
 } /* saIntronStranding */
@@ -894,7 +872,7 @@ void saIntronsExport (PP *pp, int run)
 {
   RunSTAT *rc = arrp (pp->runStats, run, RunSTAT) ;
 	      
-  float *s0 = pp->runStranding ;
+  BOOL isStranded = saRunStrand (pp, run) ? TRUE : FALSE ;
   Array aaa = rc->confirmedIntrons ;
   int iMax ;
   showIntrons (0) ; /* for compiler happiness */
@@ -949,7 +927,6 @@ void saIntronsExport (PP *pp, int run)
 		  )
 		isKnown = TRUE ;
 	    }
-	  BOOL isStranded = (s0[up->run] > 60 || s0[up->run] < 40) ;
 	  if (
 	      (isKnown && gp->strand) ||
 	      (isStranded && up->nR > up->n) ||
@@ -1007,7 +984,7 @@ void saDoubleIntronsExport (PP *pp, int run)
 	      
   Array aaa = rc->doubleIntrons ;
   int iMax = aaa ? doubleIntronsCompress (aaa) : 0 ;
-  float *s0 = pp->runStranding ;
+  int strand = saRunStrand (pp, run) ;
   
   if (iMax)
     {
@@ -1034,9 +1011,9 @@ void saDoubleIntronsExport (PP *pp, int run)
 	  if (! up->feet1[0])
 	    continue ;
 	  if (
-	      (s0[up->run] > 60 && up->nR > up->n) ||
-	      (s0[up->run] < 40 && up->nR < up->n) ||
-	      (s0[up->run] <= 60 &&  s0[up->run] >=40 && (!strcasecmp (up->feet1, "ct_ac") || !strcasecmp (up->feet1, "ct_gc")))
+	      (strand > 0 && up->nR > up->n) ||
+	      (strand < 0 && up->nR < up->n) ||
+	      (strand == 0 && (!strcasecmp (up->feet1, "ct_ac") || !strcasecmp (up->feet1, "ct_gc")))
 	      ) /* flip needed */
 	    {
 	      if (!strcasecmp (up->feet1, "ct_ac") && !strcasecmp (up->feet2, "ct_ac"))

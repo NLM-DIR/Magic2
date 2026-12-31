@@ -890,10 +890,8 @@ static void exportDoNoGz (const PP *pp, BB *bb)
       int mult = bb->multiplicity ? arr (bb->multiplicity, read, int) : 1 ;
       if (read)
 	{
-	  if (bb->lostReadNaming)
-	    aceOutf (ao, "%s/zz.%d.%d#%d", run, bb->lane, read>>1, mult) ;
-	  else
-	    aceOutf (ao, "%s/%s%s", run, dictName (dict, read >> 1), (pairedEnd ? ((read & 0x1 )? "<" : ">") : "")) ; 
+	  /* if the identical reads were merged, the names are of the form zz.<lane>.<number>#<multiplicity>, see saCodeSequenceSeeds */
+	  aceOutf (ao, "%s/%s%s", run, dictName (dict, read >> 1), (pairedEnd ? ((read & 0x1 )? "<" : ">") : "")) ; 
 	  aceOutf (ao, "\t%d", ap->chainScore) ;
 	  aceOutf (ao, "\t%d", mult) ; 
 	  aceOutf (ao, "\t%d", ap->rightClip - ap->leftClip) ;
@@ -1060,11 +1058,17 @@ static void export (const void *vp)
   int runMax = dictMax (pp->runDict) ;
   ACEOUT aos[runMax + 1]  ;
   ACEOUT aoes[runMax + 1]  ;
+  ACEOUT aots[runMax + 1]  ;
   AC_HANDLE h = ac_new_handle () ;
   
   
   memset (aos, 0, sizeof (aos)) ;
   memset (aoes, 0, sizeof (aoes)) ;
+  memset (aots, 0, sizeof (aots)) ;
+
+  if (pp->tabular)
+    for (int run = 1 ; run <= runMax ; run++)
+      aots[run] = saTabularCreateFile (pp, run, h) ;
 
   if (pp->sam || pp->bam)
     {
@@ -1089,7 +1093,7 @@ static void export (const void *vp)
 	  if (pp->hitsFormat)
 	    exportDo (pp, &bb) ;
 	  if (pp->tabular)
-	    saExportTabular (pp, &bb) ;
+	    saExportTabular (aots[bb.run], pp, &bb) ;
 	  if (pp->sam || pp->bam)
 	    {
 	      ACEOUT ao = aos[bb.run] ;
@@ -2243,6 +2247,12 @@ int main (int argc, const char *argv[])
   /***************** requested analyses, not used if --createIndex *************/
 
   p.deduplicate = getCmdLineBool (&argc, argv, "--deduplicate") ;
+  if (1)
+    {
+      const char *strand = 0 ;
+      if (getCmdLineText (h, &argc, argv, "--strand", &strand) && ! (p.strand = saStrandFromName (strand)))
+	saUsage ("parameter --strand should be one of: forward, reverse, unstranded", argc, argv) ;
+    }
   p.isDna = getCmdLineBool (&argc, argv, "--DNA") ;
   p.isRna = getCmdLineBool (&argc, argv, "--RNA") ;
   p.justStats  = getCmdLineText (h, &argc, argv, "--justStats", 0) ;
@@ -2689,8 +2699,8 @@ int main (int argc, const char *argv[])
 	  else
 	    channelAddSources (p.aeChan, 1) ;
 		  
-	  if ((! p.sam && ! p.bam && ! p.bbG.cwsSmallGenes)  || !i) 
-	    { /* only 1 export agent in sam case */
+	  if ((! p.sam && ! p.bam && ! p.tabular && ! p.bbG.cwsSmallGenes)  || !i) 
+	    { /* only 1 export agent in sam or tabular case, since there is a single file per run */
 	      /* also if small genes because we count in p.smallGenesTDict and smallGenesTCounts */
 	      if (pass)
 		wego_go (export, &p, PP) ;

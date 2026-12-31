@@ -152,8 +152,9 @@ quality-control metrics.
 \end{itemize}
 
 \begin{notebox}
-\textbf{Note:} Magic2 runs a dry run on the first 10~Megabases to detect
-read characteristics before committing to a full alignment strategy.
+\textbf{Note:} Magic2 runs a dry run on the first block of data of each
+run, 3~Megabases by default, to detect the read characteristics before
+committing to a full alignment strategy.
 You do not need to specify whether reads are DNA or RNA, short or long,
 or whether they contain adaptors.
 \end{notebox}
@@ -288,8 +289,9 @@ magic2 -x IDX.T2T --srr SRR1234,SRR1235,SRR1236 -o results --full
 For a single sequencing file or paired-end pair, use \code{-i}.
 This option accepts exactly one file or one paired-end pair.
 To process multiple files or samples, use \code{-I} (Section~\ref{sec:rconfig}).
-The file format is detected automatically from the extension
-(\code{.fasta}, \code{.fastq}, \code{.fastc}, \code{.gz}).
+The file format is detected automatically from the end of the file name:
+\code{.fasta}, \code{.fa} or \code{.fna}, \code{.fastq} or \code{.fq}, and
+\code{.fastc}, optionally followed by \code{.gz}.
 
 \textbf{Single-end reads:}
 \begin{lstlisting}
@@ -323,11 +325,18 @@ zcat *.fastq.gz | magic2 -x IDX -i - --fastq --run runName -o out
 
 
 \begin{notebox}
-\textbf{Note:} Run label and adaptor sequences may be supplied as command-line flags
-(\code{--adaptor1}, \code{--adaptor2}, \code{--run}).
+\textbf{Note:} The run name is given by \code{--run}.  Command-line flags
+may also declare
+the nature of the data (\code{--RNA} or \code{--DNA}),
+the strand of the library (\code{--strand}),
+the file format (\code{--fasta}, \code{--fastq}, \code{--fastc}, \code{--interleaved}),
+the adaptors (\code{--adaptor1}, \code{--adaptor2}),
+the number of bases to ignore at the beginning of the reads
+(\code{--jump5read1}, \code{--jump5read2})
+and the species (\code{--species}).
 These user-provided flags override the automatic recognition system.
-When \code{-I} is used (see below), values given on the command line
-can themselves be overridden run by run using optional column 3 of the run manifest file.
+When \code{-I} is used (see below), they become the default for all the rows of the
+manifest, and can be overridden row by row using the optional column 3.
 \end{notebox}
 
 
@@ -392,25 +401,31 @@ to biological replicates). The program will export a single output table
 (alignments, gene counts, intron counts, coverage plots...) per run.
 By default, if column 2 is empty, the SRR identifier
 or the file name stripped of its path information and suffix will be used as a run name.
-(file=a/b/c.fasta.gz  is reduced to run=c).
+(file=a/b/c.fasta.gz  is reduced to run=c).  If this name contains a forbidden
+character, the run is called r.1, r.2 ... according to its position in the manifest.
+If two files would receive the same default name, Magic2 stops and asks for a
+name in column 2, so that unrelated files are never merged by accident.
 
 \begin{warnbox}
-Run names (column 2) must consist of letters, digits, and underscores
-only (\code{[A-Za-z0-9\_]}).  Spaces, slashes, and special characters
-would cause errors and will be rejected, because run names are used directly as components of
-output file and directory names.
+Run names (column 2, or \code{--run}) may only contain the characters
+\code{a-z A-Z 0-9 . - \_} and may not start with a dot or a dash.
+Spaces, slashes, and all other characters are rejected, because run names
+are used directly as components of output file and directory names.
+
+The directory names given to \code{--createIndex}, \code{-x} and \code{-o} follow the
+same rule, using \code{/} to separate the directories.
 \end{warnbox}
 
 
 \subsubsection{Column 3 is optional}
 
 The third column is optional as the properties can in general be auto-detected.
-By default, the file format is implied by the file suffix: .fasta, .fastq (or
-.fastc for backward compatibility with MagicBlast).
+By default, the file format is implied by the file suffix: .fasta, .fa, .fna, .fastq, .fq
+(or .fastc for backward compatibility with MagicBlast).
 The files called .sample\_12.fast[aq] are interleaved
 (consecutive records ending in \code{/1} and \code{/2}).
 The nature of the data: DNA or RNA, and any adaptors are recognized automatically
-by the code by performing a dry run on the first 10 Megabases.
+by the code by performing a dry run on the first block of data of each run.
 Thus, the third column is only needed to impose a choice and override the auto-detection.
 The recognized keywords are:
 
@@ -429,16 +444,27 @@ The recognized keywords are:
 \code{interleaved}           & Treat the file as interleaved paired-end. \\
 \code{Adaptor1=\textit{seq}} & Read-1 exit adaptor sequence. \\
 \code{Adaptor2=\textit{seq}} & Read-2 exit adaptor sequence. \\
+\code{strand=\textit{mode}}  & Strand of the library: \code{forward}, \code{reverse}
+                               or \code{unstranded}. \\
+\code{jump5read1=\textit{n}} & Ignore the first \textit{n} bases of read 1.  Rarely needed,
+                               for example if the reads start with a barcode. \\
+\code{jump5read2=\textit{n}} & Ignore the first \textit{n} bases of read 2. \\
+\code{species=worm}          & Search the trans-spliced leaders SL1--SL12 of \textit{C.~elegans}. \\
 \bottomrule
 \end{tabular}
 \end{center}
 \medskip
 
+The nature of the data, the adaptors, the strand and the species are properties of the
+run.  Given for one file, they apply to all the files of the same run, and
+contradictory values are rejected.  The other keywords only apply to the
+file of that row.  An unknown keyword is reported as an error.
+
 
 
 \subsubsection{Example}
 
-Here is an example with 5 files and 3 run names:
+Here is an example with 6 files and 3 run names:
 
 \begin{lstlisting}
 # my_project.rConfig
@@ -616,7 +642,8 @@ alignment runs against the same reference.
 \subsection{The target configuration file (\code{tConfig})}
 
 Create a plain-text configuration file with two tab-separated columns:
-a single-letter type code and a file path.  Upper-case codes declare the
+a single-letter type code and a file path.  A third column is optional
+(Section~\ref{sec:bonus}).  Upper-case codes declare the
 genome and the other long targets.  Lower-case codes declare optional
 short targets, such as micro-RNAs (Section~\ref{sec:shortTargets}).
 Multiple lines with the same type are allowed and merged. Example:
@@ -658,6 +685,10 @@ EOF
   & Potential bacterial contamination sequences. \\
 \code{V} & Virus
   & Potential viral contamination sequences. \\
+Other \code{A}--\code{Z} & Your choice
+  & Any other upper-case letter declares a class of your own, for example
+    \code{T} for the transposons or \code{S} for the interspersed
+    repeats.  Each letter is counted separately. \\
 \code{A} & Annotation
   & Gene annotation in GTF or GFF format, or a \code{.introns} file
     (see below). \\
@@ -715,6 +746,42 @@ usual cause is a genome declared by mistake with a lower-case \code{g}.
 
 Adding or changing a short target requires building the index again.
 
+\subsubsection{Bonus of a target class (optional column 3)}
+\label{sec:bonus}
+
+A read coming from a ribosomal RNA or from the mitochondria may also match,
+nearly as well, one of the many degenerate copies of these sequences present
+in the genome.  To select the most likely origin, Magic2 gives a bonus to the
+alignments in some classes, counted as a number of mismatches.  It is chosen
+automatically, according to the code and to the total length of the class:
+
+\begin{center}
+\begin{tabular}{lr}
+\toprule
+\textbf{Class} & \textbf{Bonus} \\
+\midrule
+\code{G} & 0 \\
+\code{M}, \code{C} & 1 \\
+\code{B}, \code{V} & \(-3\) \\
+Short targets \code{a}--\code{z} & 1 \\
+All others, up to 8~Mb in total & 2 \\
+All others, above 8~Mb & 0 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+A read is thus attributed to a bacterium only if its best alignment in the
+genome has over three additional mismatches.
+There is normally no need to change these values.  To impose another one, add
+\code{bonus=} in column 3, with the same value for all the files of the class:
+\begin{lstlisting}
+R	genome.rRNA.fasta.gz	bonus=3
+\end{lstlisting}
+
+The size of each file and the bonus of its class are written in column 3 of the copy of
+the tConfig file saved in the index directory, where they are read by the
+aligner.  To change a bonus, build the index again.
+
 \subsubsection{Annotation file formats}
 
 Magic2 accepts GTF, GFF, or a custom \code{.introns} format.
@@ -758,6 +825,9 @@ magic2 --createIndex IDX.target -T target.tConfig \
        --seedLength 18 --step 6
 \end{lstlisting}
 
+If the directory already contains an index, it is replaced.  If it contains
+any other file, Magic2 stops with an error message and deletes nothing.
+
 \begin{center}
 \begin{tabular}{lll p{6.5cm}}
 \toprule
@@ -769,14 +839,15 @@ magic2 --createIndex IDX.target -T target.tConfig \
                      & Seed length in bases.  Not recommended to change for
                        metazoan genomes; shorter seeds may help for
                        bacterial projects. \\
-\code{--step}        & int  & 6
+\code{--step}        & int  & 2 (\(<\)1 Mb) or 4 (larger)
                      & Seed stepping interval.  The best seed among the next
                        \code{step} words is selected.  Larger values (8--10)
                        reduce RAM and speed up indexing and alignments
                        at some cost to sensitivity. \\
-                       \code{--maxtargetRepeats}  &int & 81 & Seeds repeated
+\code{--maxTargetRepeats}  & int & 81 & Seeds repeated
                        more often in the genome are not indexed,
-                       effectively masking the highly repetitive regions.\\                        
+                       effectively masking the highly repetitive regions.
+                       The classes up to 8~Mb, such as rRNA, are never masked. \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -809,7 +880,7 @@ magic2 -x IDX -i reads.fasta.gz -o out --hits --tabular --bam
 \midrule
 \code{--hits}    & Magic \code{.hits} format.  Describes mismatches,
                    introns, read overhangs, and short indels explicitly. Default. \\
-\code{--tabular} & Magic-BLAST tabular format.  Similar to \code{.hits}\\
+\code{--tabular} & Magic-BLAST tabular format, one line per alignment\\
 \code{--sam}     & Standard SAM format.  \\
 \code{--bam}     & Standard BAM format.  Required for tools such as
                    IGV, Samtools, and many genome browsers.\\
@@ -868,7 +939,8 @@ targets, it switches to the short-read mode:
 
 \begin{notebox}
 \textbf{Note:} When identical reads are merged, their original names are
-lost.  As in the FASTC format (Section~\ref{sec:fastc}), the new name ends
+lost.  The new name, for example \code{zz.3.125\#4}, gives the block number and
+the sequence number.  As in the FASTC format (Section~\ref{sec:fastc}), it ends
 in \code{\#}\textit{n}, where \textit{n} is the number of reads merged, and
 SAM or BAM files contain a single record for the group.  Programs that count
 the records will then find too few reads.  Use \code{--keepReadNames} to
@@ -900,6 +972,16 @@ The \code{.hits} and tabular formats provide more detail than SAM/BAM,
 including explicit descriptions of mismatches, intron coordinates, and
 read overhangs.  BAM is the appropriate choice when interoperating with
 third-party tools.
+
+The tabular format, one file \code{run.tab} per run, has the 25 columns of
+\href{https://ncbi.github.io/magicblast/doc/output.html}{Magic-BLAST}.
+All the exons of an alignment are on the same line.  Column 17, called
+BTOP, describes the alignment in the orientation of the read: for example
+\code{26AG50\textasciicircum800\textasciicircum23} means 26 matching bases, an \code{A} replacing a \code{G} of the target,
+50 matches, an intron of 800 bases, and 23 matches.
+In a pair, \code{/1} or \code{/2} is added to the name of the read, and
+the two reads share the same identifier in column 20.
+
 Magic2 exports natively in SAM format. SAM is then transformed into BAM
 by automatically calling samtools. If samtools is not available on your
 path, asking for \code{--bam} will revert to SAM format.
@@ -974,7 +1056,9 @@ between the two genes in proportion to their non-ambiguous exon support.
 The strandedness of the library is inferred from the fraction of intron
 reads exhibiting GT-AG (forward) vs.\ CT-AC (reverse) motifs.  Modern
 stranded protocols produce values below 1\% or above 99\%; unstranded
-protocols fall in the 40--60\% range.
+protocols fall in the 40--60\% range.  Below 40\%, the library is treated as
+reverse, and the strands are exchanged in the intron tables, the coverage plots
+and the gene counts.  Use \code{--strand} to impose another choice.
 
 \textbf{Expression index:}
 A preliminary expression index is computed by subtracting the
@@ -1181,7 +1265,7 @@ function.
 \code{-t}            & \textit{file} & ---       & Single FASTA genome file (no annotation). \\
 \code{-T}            & \textit{file} & ---       & Target configuration file (with annotation). \\
 \code{--seedLength}  & \textit{int}  & 16 or 18  & Seed length in bases. \\
-\code{--step}        & \textit{int}  & 6         & Seed stepping interval. \\
+\code{--step}        & \textit{int}  & 2 or 4    & Seed stepping interval. \\
 \bottomrule
 \end{longtable}
 \end{center}
@@ -1197,11 +1281,20 @@ function.
 \code{-x}            & \textit{dir}    & required & Index directory (from \code{--createIndex}). \\
 \code{-i}            & \textit{file}   & ---      & Input FASTA/FASTQ file.  Use \code{f1+f2}
                                                     for paired-end reads in two files. \\
+\code{-I}            & \textit{file}   & ---      & Run manifest (Section~\ref{sec:rconfig}).
+                                                    Cannot be used together with \code{-i}. \\
+\code{--run}         & \textit{name}   & runX     & Run name, with \code{-i}. \\
+\code{--jump5read1}  & \textit{int}    & 0        & Ignore the first \textit{n} bases of read 1. \\
+\code{--jump5read2}  & \textit{int}    & 0        & Ignore the first \textit{n} bases of read 2. \\
+\code{--strand}      & \textit{mode}   & auto     & \code{forward}, \code{reverse} or \code{unstranded}. \\
+\code{--species}     & \textit{worm}   & ---      & Search the trans-spliced leaders SL1--SL12. \\
 \code{--srr}         & \textit{list}   & ---      & Comma-separated SRA run identifiers.
                                                     Streamed from NCBI or read from cache. \\
 \code{--sraDownload} & \textit{list}   & ---      & Download SRA runs to \code{./SRA/} and exit. \\
-\code{--fastq}       & ---             & off      & (With \code{--sraDownload}) download in
-                                                    FASTQ format. \\
+\code{--fastq}       & ---             & off      & With \code{-i}, declare that the input is in FASTQ
+                                                    format, needed for a pipe or if the file name does not
+                                                    end in \code{.fastq[.gz]}.  With \code{--sraDownload},
+                                                    download in FASTQ format. \\
 \code{--split\_pairs}& ---             & off      & (With \code{--sraDownload}) write pairs to
                                                     separate \code{\_R1}/\code{\_R2} files. \\
 \code{--maxGB}       & \textit{int}    & unlimited& Limit download or processing to \textit{n} gigabases. \\
@@ -1389,7 +1482,7 @@ and make it accessible. Check by typing: which samtools.\\[4pt]
 
 Missing gene counts output despite \code{--full}
   & Confirm that the index was built with \code{-T} (tConfig including
-ydd    an \code{A} annotation line) rather than \code{-t} (raw genome only).
+add an \code{A} annotation line) rather than \code{-t} (raw genome only).
     The actual tConfig file used during index creation is copied in the
     IDX directory. Please check that file.\\
 

@@ -224,12 +224,14 @@ while ((block = channelGet(inputChannel)) != NULL) {
 signalDone(outputChannel);
 \end{lstlisting}
 
-Agents never wait on one another; all synchronisation emerges from
-channel blocking and closure.
+With a single exception, agents never wait on one another; all synchronisation
+emerges from channel blocking and closure.
 The main program defines the pipeline topology by creating channels,
 setting source counts, launching agents, and seeding the input channel
 but neither the main program nor the agents contain any explicit calls to the low-level
 Unix semaphores and other synchronization tools.
+The exception is the choice of the parameters of a run: the blocks of a run
+wait until its pilot block has published them (Section~\ref{sec:pilot_blocks}).
 
 \subsection{NUMA-aware execution}
 \label{sec:numa}
@@ -273,25 +275,19 @@ needed to infer them.
 As the input file is parsed, the read-parser emits a continuous
 stream of data blocks (\emph{BB}), each carrying up to \texttt{bMax}
 megabases (default 3\,Mb).
-The first five blocks are designated \emph{pilot blocks}.
-They enter the agent pool and are aligned immediately, before any
-global parameters are frozen.
+The first block of the first file of each run is designated the
+\emph{pilot block} of this run.
+It enters the agent pool and is aligned immediately, using the choices of
+the user, if any, and default values for all the other parameters.
+The other blocks of the same run wait until the parameters are known.
 
-On completion of each pilot block, Magic2 tallies the evidence
-accumulated so far:
+On completion of the pilot block, Magic2 tallies the evidence:
 \begin{itemize}
   \item \textbf{Read type.} Long reads with relatively frequent indels indicate
         Nanopore or PacBio; short, low-indel reads indicate Illumina.
   \item \textbf{Library type.} A significant fraction of reads
         spanning GT-AG or CT-AC boundaries identifies the library as
         RNA; the absence of such signals indicates DNA.
-  \item \textbf{Strand.}
-        Many RNA-seq protocols are strand-specific: 99\,\% of reads
-        may align consistently to one mRNA strand.
-        The ratio of GT-AG (sense) to CT-AC (antisense) intron signals
-        and the orientation of the mitochondrial reads
-        measures this directly and sets the strand bias used in all
-        subsequent interpretation of the alignments.
   \item \textbf{Adaptor sequences.}
         Unaligned 3$'$ overhangs are accumulated into per-position
         base-frequency histograms (Section~\ref{sec:adapters}).
@@ -299,34 +295,75 @@ accumulated so far:
         consensus is called.
 \end{itemize}
 
-Once enough pilot blocks have provided good evidence --- in
-practice one block of 3\,Mb is usually sufficient for a high-quality
-run --- all inferred parameters are frozen and used by all agents.
+In practice one block of 3\,Mb is sufficient for a high-quality run.
+All inferred parameters are then published in a single step, frozen,
+and used by all the blocks of the run.
+They are the nature of the library (RNA or DNA), \texttt{errCost}, which is
+raised from 4 to 8 if the error rate is below 1\,\%, the minimal length of an
+alignment, and the adaptors.
+A parameter imposed by the user, on the command line or in column 3 of
+the run manifest, is never modified.
+
+\paragraph{Independence of the runs.}
+The parameters are stored run by run.
+Several runs, with different adaptors or mixing RNA and DNA, may
+therefore be aligned together, and each gives the same result as if it were
+aligned alone.
+
+\paragraph{Reproducibility.}
+The files are parsed in parallel, so a block of the second file of a run may be
+ready before the first block of the first file.
+The load regulator, a single agent placed between the parsers and the
+aligners, keeps such blocks aside, up to 1\,Gb of sequence, until it
+has forwarded the pilot block of their run.
+The choice of the pilot therefore does not depend on the relative speed of the
+parsers nor on the number of agents.
+It also excludes any deadlock: when an agent waits for the parameters of a
+run, the pilot block of this run has already been given to the aligners.
 
 \subsection{Reprocessing and zero read loss}
 \label{sec:pilot_reprocess}
 
-If a pilot block was aligned before a parameter was finalised (for
-example, before the adaptors were known), it is silently reprocessed
-from scratch with the final parameters before its results are
-committed.
-All subsequent blocks, including the remaining pilot blocks still
-in the channel, proceed directly with the final parameters.
+The pilot block is itself aligned before the parameters are finalised (for
+example, before the adaptors are known).
+If \texttt{errCost} or the nature of the library changes, the estimation is
+repeated once with the new values.
+Then, if any parameter was modified, the pilot block is silently reprocessed
+from scratch with the final parameters, and only these last results, alignments
+and statistics, are committed.
+All other blocks proceed directly with the final parameters.
 No reads are discarded or excluded from the output: the pilot phase
 is entirely transparent to the user.
+
+\subsection{Strand of the library}
+\label{sec:strand_library}
+
+Many RNA-seq protocols are strand-specific: 99\,\% of reads
+may align consistently to one mRNA strand.
+The strand is not needed to align the reads, so it is not estimated in the
+pilot block.
+It is computed at the very end, when the run is exported, using all its reads:
+the ratio of GT-AG (sense) to CT-AC (antisense) intron supports measures it
+directly.
+The run is considered as forward if the GT-AG signals exceed 60\,\% of the
+total, as reverse if they are below 40\,\%, and as unstranded otherwise.
+If the run is reverse, the two strands are exchanged
+in the intron tables, the coverage plots and the gene counts.
+The user may impose the strand, using \texttt{--strand} (\texttt{forward},
+\texttt{reverse} or \texttt{unstranded}) on the command line, or run by run
+using \texttt{strand=} in column 3 of the run manifest.
 
 \subsection{Benefit}
 \label{sec:pilot_benefit}
 
-The pilot mechanism means that a single undecorated command such as
+These mechanisms mean that a single undecorated command such as
 \begin{lstlisting}
 magic2 -i SRR122334 -x IDX -o output
 \end{lstlisting}
 produces fully optimised alignments regardless of library
 preparation, sequencing platform, or adaptor chemistry.
-For example, strand bias is exploited globally: a 99\,\%
-strand-specific RNA library is handled exactly as if
-the user had explicitly declared the strand on the command line.
+For example, the results of a 99\,\% strand-specific RNA library are
+exported exactly as if the user had explicitly declared the strand.
 
 %% ===============================================================
 \section{Seed generation and genome indexing}
@@ -463,8 +500,8 @@ Class \texttt{M} also earns its place functionally.
 Mitochondrial transcription is intronless, polycistronic, strand-defined
 and very highly expressed, which makes it a dense and unambiguous strand
 calibrator, independent of splice signals.
-The pilot phase uses it as such (Section~\ref{sec:pilot}): the
-orientation of mitochondrial reads settles the strandedness of a library
+The orientation of the mitochondrial reads, exported in
+\texttt{runStats.tsf}, therefore reveals the strandedness of a library
 even when introns are scarce or absent.
 
 \paragraph{The class bonus.}
@@ -490,17 +527,24 @@ of \texttt{errCost}:
 \toprule
 Class & Bonus \\
 \midrule
+\texttt{G} (genome)                                     & 0 \\
 \texttt{M}, \texttt{C} (mitochondria, chloroplast)      & $+1\times\texttt{errCost}$ \\
-\texttt{R} (ribosomal RNA)                              & $+2\times\texttt{errCost}$ \\
-\texttt{E}, \texttt{D} (ERCC and DNA spike-ins)         & $+2\times\texttt{errCost}$ \\
-\texttt{T} (transposons)                                & $+2\times\texttt{errCost}$ \\
 \texttt{B}, \texttt{V} (bacteria, viruses)              & $-3\times\texttt{errCost}$ \\
-All other upper-case classes, including the genome \texttt{G} & 0 \\
+\texttt{a}--\texttt{z} (short targets)                  & $+1\times\texttt{errCost}$ \\
+Any other letter, small class ($\leq 8$\,Mb): \texttt{R}, \texttt{E}, \texttt{D}, \texttt{S}, \texttt{T}\ldots & $+2\times\texttt{errCost}$ \\
+Any other letter, large class ($> 8$\,Mb)                & 0 \\
 \bottomrule
 \end{tabular}
 \end{center}
 
 \noindent
+A class is \emph{small} if the total length of its sequences does not exceed
+8\,Mb.
+A small class is a set of exemplars, competing with many degenerate copies in
+the genome, whatever the letter chosen by the user.
+A larger class is another genome, and receives no advantage.
+The genome \texttt{G} itself is never small.
+
 An organellar placement thus prevails unless a genomic placement is
 better by more than one substitution, and a ribosomal placement unless
 it is better by more than two.
@@ -521,6 +565,14 @@ glue point keeps its full weight while its genomic imitations are
 down-weighted for high multiplicity.
 And the bonus settles the residual competition on score.
 
+The bonus is chosen once, while constructing the index.
+The user may overrule it with \texttt{bonus=<int>} in column 3 of the
+\texttt{-T} target configuration file.
+The size of each file and the bonus of its class are exported in column 3 of the file
+\texttt{tConfig} of the index directory, for example
+\texttt{size=13357,bonus=2}, and the aligner reads them there, rather than
+applying the rules a second time.
+
 \paragraph{Controls and contaminants.}
 ERCC spike-ins (class \texttt{E}) enter the library at known
 concentrations, and so calibrate sensitivity and dynamic range against
@@ -528,6 +580,9 @@ an absolute scale.
 Expected bacterial and viral sequence (classes \texttt{B}, \texttt{V})
 follows the same logic as rRNA: declared, it is quantified; undeclared,
 it is misplaced.
+But published bacterial sequences are often contaminated by human repeats.
+The classes with a negative bonus therefore lose, in addition, all the seeds
+which are masked in the genome or present in a class with a positive bonus.
 
 \paragraph{Cost.}
 The whole completion --- rRNA exemplars, mitochondrion, spike-ins,
@@ -598,7 +653,7 @@ processing requires no further regrouping.
 
 To reduce index size without sacrificing alignment sensitivity, seeds
 are sub-sampled using a \emph{rolling-min-hash}: a round-robin buffer
-of size $p$ (default 6) stores the hash of $Z$ at recent positions;
+of size $p$ (default 2 for targets below 1\,Mb, 4 above) stores the hash of $Z$ at recent positions;
 only the position with the minimum hash among the last $p$ values is
 retained as a seed.
 This guarantees:
@@ -613,11 +668,17 @@ This guarantees:
 \label{sec:multiplicity}
 
 After collection, target seeds are sorted (Section~\ref{sec:sort}) and their
-multiplicity (number of occurrences per target) is counted.
-Seeds with multiplicity $> Q$ (default 81) are discarded to limit
+multiplicity (number of occurrences per target class) is counted.
+In the genome and in the other classes larger than 8\,Mb,
+seeds with multiplicity $> Q$ (default 81) are discarded to limit
 spurious hits from repetitive elements; empirical tests showed $Q = 31$
 gives slightly higher specificity while $Q = 81$ slightly reduces false negatives
 at acceptable cost in index size and runtime.
+In a small class, a seed is never discarded, since this would mask the
+sequences which are common to all the exemplars, but only its first 10 copies are
+kept.
+The seeds being sorted by target, the successive seeds of a read
+select the same exemplars.
 
 Jump information is then embedded directly in the seed records table: every
 256th line in the table stores pointers to future seeds at distances
@@ -1095,17 +1156,16 @@ If the run is recognized as RNA, or during the pilot phase
 successively for an already annotated boundary,
 then for a splice signal:
 \begin{enumerate}
-  \item GT-AG (canonical sense) or CT-AC (canonical antisense),
-        chosen according to the strand established during the pilot
-        phase;
+  \item GT-AG (canonical sense) or CT-AC (canonical antisense);
   \item GC-AG (less common but well-documented);
 \end{enumerate}
-For non-stranded libraries both GT-AG and CT-AC are considered.
+Both GT-AG and CT-AC are considered, since the strand of the library is only
+computed at the end of the run (Section~\ref{sec:strand_library}).
 In case of success, the fragments are clipped accordingly, even if this produces
 a single base mismatch, insertion or deletion, and the score of the alignment
 receives a bonus. However, no bonus is given if the read mixes
-sense (GT-AG) and antisense (CT-AC) signals, or the signal is incompatible
-with the strand specificity of the run.
+sense (GT-AG) and antisense (CT-AC) signals, or if its signal is the
+less frequent of the two among the reads already aligned in the same block.
 
 The final clip point therefore simultaneously minimises alignment
 errors and maximises splice-signal evidence.
@@ -1553,8 +1613,9 @@ The coloured sequence above each panel is the adaptor inferred by Magic2.}
 
 Adaptor inference is part of the broader pilot-block mechanism
 described in Section~\ref{sec:pilot}.
-Once the adaptor consensus is called, any pilot block that was
-processed without it is reprocessed from scratch; no reads are lost.
+Once the adaptor consensus is called, the pilot block, which was
+processed without it, is reprocessed from scratch; no reads are lost.
+The adaptors are specific to each run.
 
 \subsection{Trimming and alignment extension}
 \label{sec:trimming}
@@ -1570,14 +1631,25 @@ A read that aligns fully up to the recognised adaptor boundary, with
 no mismatches in the genomic portion, is counted as a
 \emph{perfect alignment}.
 
+\subsection{Jumping the first bases}
+\label{sec:jump5}
+
+In rare protocols, the reads start with a few artificial bases, for example
+a barcode.
+The number of bases to ignore at the 5$'$ end of read~1 and read~2 is given
+by the options \texttt{--jump5read1} and \texttt{--jump5read2}, or by the same
+keywords in column 3 of the run manifest, for example \texttt{jump5read1=7}.
+These bases are removed by the parser, whatever the format of the file, so the
+result is exactly the same as if the file had been trimmed beforehand.
+
 \subsection{RNA-mode extras: poly(A) detection}
 \label{sec:polya}
 
-RNA mode and strand bias are inferred during the pilot phase
+RNA mode is inferred during the pilot phase
 (Section~\ref{sec:pilot}).
-Once the strand is established, a
-poly(A) tail is sought at the 3$'$ end of forward reads and a poly(T)
-tail at the 5$'$ end of reverse reads, the two being equivalent by
+In this mode, whatever the strand of the library, a
+poly(A) tail is sought at the 3$'$ end of the reads and a poly(T)
+tail at their 5$'$ end, the two being equivalent by
 symmetry.
 Tails carrying at least eight consecutive A (or T) residues are
 recorded, accumulated across reads, and reported as candidate poly(A)
@@ -1604,13 +1676,9 @@ the SL identity is recorded, and the counts are reported in the
 TSF output, providing a direct census of trans-splicing activity
 across the transcriptome.
 
-SL detection is activated by specifying the target organism in the
-run configuration.
-The recommended mechanism is a \texttt{Species=worm} entry in the
-\texttt{-T} target configuration file, which keeps species-specific
-settings alongside the genome index rather than on the command line.
-A \texttt{--species worm} command-line override is also accepted for
-convenience.
+SL detection is activated by specifying the target organism, either for all the
+runs, using \texttt{--species worm} on the command line, or run by run, using
+\texttt{species=worm} in column 3 of the run manifest.
 
 %% ===============================================================
 \section{Short reads: the 9-mer index}
@@ -1815,13 +1883,25 @@ This keeps the binary free of any link-time dependency on
 \subsection{Default hits format}
 \label{sec:hits}
 
-The \texttt{.hits} format (\texttt{wsa/sa.tabular.c}), selected via
+The \texttt{.hits} format (\texttt{wsa/sa.main.c}), selected via
 \texttt{--hits}, is a tab-separated alignment format designed
 for internal Magic2 pipelines where BAM compatibility is not required.
 It is richer than the SAM/BAM format because it describes more precisely
 the substitutions and indels, both in read coordinates and target
 coordinates, facilitating the SNP analysis, and reports trimming,
 multimapping and paired-end alignments in a simpler way.
+
+\subsection{Tabular format}
+\label{sec:tabular}
+
+The \texttt{.tab} format (\texttt{wsa/sa.tabular.c}), selected via
+\texttt{--tabular}, is the 25-column format of Magic-BLAST.
+There is one line per alignment and one file per run.
+The alignment is described in column 17 by an extended BTOP string, in the
+orientation of the read.
+The substitutions are recomputed by comparing the read to the target base by
+base, so the target sequence can be rebuilt exactly
+from the read and the BTOP string.
 
 \subsection{TSF: Tag--Sample Format}
 \label{sec:tsf}
@@ -2194,13 +2274,13 @@ Parameter & Default \\
                            4 in short-read mode \\
 \texttt{errRateMax}      & 12\,\% \\
 \texttt{bMax}            & 3\,Mb per block \\
-Index step               & 6 (genomes $>1$\,Mb) \\
+Index step               & 2 (targets $<1$\,Mb); 4 (larger targets) \\
 Alignment step (\texttt{iStep}) & \texttt{same} \\
 \texttt{seedLength}      & 16 (genomes $<1$\,Gb); 18 (human/mouse) \\
 Short-target seed        & 9, at every position (Section~\ref{sec:short_targets}) \\
 Short-read mode          & on if $>30$\,\% of the clipped pilot reads are
                            below 30 bases \\
-\texttt{maxTargetRepeats}& 81 (Section~\ref{sec:multiplicity}) \\
+\texttt{maxTargetRepeats}& 81; 10 copies are kept in the small classes (Section~\ref{sec:multiplicity}) \\
 \texttt{wiggle\_step}    & 1 (small genomes); 10 (human/mouse) \\
 \texttt{minAli}          & 30; $m(T)$ in short-read mode (Section~\ref{sec:short_minimum}) \\
 \texttt{minScore}        & 30; $m(T)$ in short-read mode \\
