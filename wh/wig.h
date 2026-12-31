@@ -57,6 +57,8 @@ void wigParseAZ (WIG wig, const char *fName, int shift) ;
 void wigFeed (WIG wig, BigArray wsegs, int scale) ;
 void wigCompress (WIG wig, int step) ;
 void wigCountGenes (WIG wig, BigArray geneB, BigArray geneC, long int *cumuls, char wigStrand) ;
+void wigSegmentCumuls (WIG wig, BigArray geneB, BigArray segC, long int *cumuls) ; /* unstranded case, call it for each strand */
+void wigCountGenesUnstranded (BigArray geneB, BigArray geneC, BigArray segC) ;     /* then call this once */
 
 void wigExportAZ (WIG wig, const char *fName) ;
 void wigExportBF (WIG wig, const char *fNam, BOOL gzo) ;

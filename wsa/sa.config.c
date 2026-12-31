@@ -727,7 +727,7 @@ int saStrandFromName (const char *nam)
 /*********************************************************************/
 /* Strand of a run, called while exporting the run, when all its reads are aligned
  * The choice of the user prevails, otherwise we count the introns supported by the reads
- *    gt_ag > 60% : forward,  gt_ag < 40% : reverse,  otherwise unstranded
+ *    gt_ag > 60% : forward,  gt_ag < 40% : reverse,  otherwise, or if there are too few introns, unstranded
  * This is the only place where these limits are defined
  *   they are valid for the introns, the coverage plots and the gene expression
  */
@@ -744,7 +744,7 @@ int saRunStrand (const PP *pp, int run)
       long int np = arr (pp->runStats, run, RunSTAT).gt_ag_Support ;
       long int nm = arr (pp->runStats, run, RunSTAT).ct_ac_Support ;
 
-      if (100 * np > 60 * (np + nm))
+      if (100 * np > 60 * (np + nm) && np > 3)
 	return 1 ;
       if (100 * np < 40 * (np + nm) && nm > 3)
 	return -1 ;

@@ -349,7 +349,8 @@ static inline int fast_itoa_nl(char *buf, int val)
 }
 
 
-static void wiggleExportOne (const PP *pp, int nw, int type, WIG *wigp, AC_HANDLE hPair)
+/* segC is only set in unstranded libraries, to cumulate the coverage of each segment on both strands */
+static void wiggleExportOne (const PP *pp, int nw, int type, WIG *wigp, BigArray segC, AC_HANDLE hPair)
 {
   AC_HANDLE hs = ac_new_handle () ;
   Array wiggles = 0 ;
@@ -450,7 +451,10 @@ static void wiggleExportOne (const PP *pp, int nw, int type, WIG *wigp, AC_HANDL
   if (geneB)
     {
       memset (cumuls, 0, sizeof (cumuls)) ;
-      wigCountGenes (wig, geneB, geneC, cumuls, wigStrand) ;
+      if (segC)
+	wigSegmentCumuls (wig, geneB, segC, cumuls) ;
+      else
+	wigCountGenes (wig, geneB, geneC, cumuls, wigStrand) ;
       arr (pp->cdss, nw, long int) += cumuls[4];
       arr (pp->utrs, nw, long int) += cumuls[2] ;
       arr (pp->intronics, nw, long int) += cumuls[1] ;
@@ -481,16 +485,29 @@ static void wiggleExportPair (const PP *pp, int nw, int type)
 {
   if (type)
     {
-      wiggleExportOne (pp, nw    , type, 0, 0) ;   /* f strand */
-      wiggleExportOne (pp, nw + 1, type, 0, 0) ;   /* r strand */
+      wiggleExportOne (pp, nw    , type, 0, 0, 0) ;   /* f strand */
+      wiggleExportOne (pp, nw + 1, type, 0, 0, 0) ;   /* r strand */
     }
   else if (type == 0) /* unique forward or reverse */
     {         /* in this case only exportOne allocates aaa on hPair */
       WIG waF = 0, waR = 0 ;
       AC_HANDLE hPair = ac_new_handle () ;
 
-      wiggleExportOne (pp, nw,     0, &waF, hPair) ;   /* f strand */
-      wiggleExportOne (pp, nw + 1, 0, &waR, hPair) ;   /* r strand */
+      int chromMax = dictMax (pp->bbG.dict) + 1 ;
+      int run = nw / (2 * chromMax) ;
+      int chrom = (nw % (2 * chromMax)) ;
+      BigArray geneB = pp->geneBoxes ? array (pp->geneBoxes, chrom >> 1, BigArray) : 0 ;
+      BigArray geneC = pp->geneCounts ? array (pp->geneCounts, nw, BigArray) : 0 ;
+      BigArray segC = 0 ;
+
+      /* unstranded library: the genes collect the reads of both strands */
+      if (geneB && geneC && saRunStrand (pp, run) == 0)
+	segC = bigArrayHandleCreate (bigArrayMax (geneB), long int, hPair) ;
+
+      wiggleExportOne (pp, nw,     0, &waF, segC, hPair) ;   /* f strand */
+      wiggleExportOne (pp, nw + 1, 0, &waR, segC, hPair) ;   /* r strand */
+      if (segC)
+	wigCountGenesUnstranded (geneB, geneC, segC) ;
 
       CST cst = pp->csts ? array (pp->csts, nw, CST) : 0 ;
       if (cst && waF && waR)

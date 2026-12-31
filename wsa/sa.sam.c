@@ -24,280 +24,136 @@
  * as befits a good Cuban CIGAR
  */
 
-static int exportOneSamExon (BB *bb, BOOL isDown, vTXT cigar, ALIGN *ap, int *nMp, int *nSubp, int *nInsp, int *nDelp, Array dnaG)
-{
-  A_ERR *ep ;
-  Array errors = ap->errors ;
-  int lSam = 0, da, ii, iMax = errors ? arrayMax (errors) : 0 ;
-  int a1 = isDown ? ap->a1 : ap->a2 ;
-  int a2 = isDown ? ap->a2 : ap->a1 ;
-  const int L = 16 ;
-  char segs[2*iMax + 4][L] ;
-  int iSeg = 0 ;
-  int iii ;
-  if (iMax)
-    for (iii = 0 ; iii < iMax ; iii++)
-      {
-	ii = isDown ? iii : iMax - iii - 1 ;
-	ep = arrp (errors, ii, A_ERR)  ;
-	int xShort = ep->iShort + 1 ;
-	int xLong = isDown ? ep->iLong + 1 : arrayMax (dnaG) - ep->iLong ;
-	if (xShort < ap->x1 || xShort > ap->x2) continue ; /* may happen when fixing a duplication not authorized in sam */
-	if (isDown && xLong < ap->a1)
-	  continue ;
-	if (! isDown && xLong > ap->a1)
-	  continue ;
-	if (xShort <= 0 || xLong <= 0)
-	  continue ;
-	
-	da = xLong - a1 ; /* number of exact matches, not including the problem */
-	if (da < 0)
-	  continue ;
-	switch (ep->type)
-	  {
-	  case AMBIGUE:
-	  case TYPE80:
-	    break ;
-	  case ERREUR:
-	    *nSubp += 1 ;
-	    break ;
-	  case INSERTION:
-	    *nInsp  += 1 ;
-	    a1 = xLong ;
-	    lSam += da + 1 ;
-	    if (da > 0) snprintf(segs[iSeg++], L, "%dM", da) ;
-	    snprintf(segs[iSeg++], L, "1I") ;
-	    *nMp += da ;
-	    break ;
-	  case INSERTION_DOUBLE:     
-	    *nInsp += 2 ;
-	    a1 = xLong ;
-	    lSam += da + 2 ;
-	    if (da > 0) snprintf(segs[iSeg++], L, "%dM", da) ;
-	    snprintf(segs[iSeg++], L, "2I") ;
-	    *nMp += da ;
-	    break ;
-	  case INSERTION_TRIPLE:     
-	    *nInsp += 3 ;
-	    a1 = xLong ;
-	    lSam += da + 3 ;
-	    if (da > 0) snprintf(segs[iSeg++], L, "%dM", da) ;
-	    snprintf(segs[iSeg++], L, "3I") ;
-	    *nMp += da ;
-	    break ;
-	  case  TROU:
-	    *nDelp += 1 ;
-	    a1 = xLong + 1 ;
-	    lSam += da ;
-	    if (da > 0) snprintf(segs[iSeg++], L, "%dM", da) ;
-	    snprintf(segs[iSeg++], L, "1D") ;
-	    *nMp += da ;
-	    break ;
-	  case TROU_DOUBLE:
-	    *nDelp += 2 ;
-	    a1 = xLong + 2 ;
-	    lSam += da ;
-	    if (da > 0) snprintf(segs[iSeg++], L, "%dM", da) ;
-	    snprintf(segs[iSeg++], L, "2D") ;
-	    *nMp += da ;
-	    break ;
-	  case TROU_TRIPLE:
-	    *nDelp += 3 ;
-	    a1 = xLong + 3 ;
-	    lSam += da ;
-	    if (da > 0) snprintf(segs[iSeg++], L, "%dM", da) ;
-	    snprintf(segs[iSeg++], L, "3D") ;
-	    *nMp += da ;
-	    break ;
-	  }
-      }
-  
-  da = a2 - a1 + 1 ;
-  if (da > 0)
-    {
-      snprintf(segs[iSeg++], L, "%dM", da) ;
-      *nMp += da ;
-      lSam += da ;  
-    }
-  for (int i = 0 ; i < iSeg ; i++)    
-    vtxtPrintf (cigar, segs[i]) ;
-#ifndef JUNK
-  static int cumul = 0 ;
-  cumul += lSam ;
-#endif
-  return lSam ;
-} /*  exportOneSamExon */
-
-/*********************************************************************/
-/*
-  samtools stats titi1/Roche.sam | gawk -f scripts/sam_stats.awk
-  bad:          24S16M1D14M3I2I46M1I96M3I10N27M2I182M
-  good: 	23S31M3I2I46M1I121M8N3M3I182M
-  
-*/
-static BOOL exportOneSamCigar (BB *bb, vTXT cigar, ALIGN *ap0, int iMax, Array dna, Array dnaG, int *nMp, int *nSubp, int *nInsp, int *nDelp, int *nGapp)
-{
-  int ii ;
-  ALIGN *ap = ap0 ;
-  int x1, x2 ;
-  int dnaMax = dna ? arrayMax (dna) : 0 ;
-  BOOL isDown = ap->a1 < ap->a2 ? TRUE : FALSE ;
-  int lSam = 0 ;
-  
-  vtxtClear (cigar) ;
-  if (isDown)
-    {
-      /* gap en tete */
-      x1 = ap->x1 ;
-      if (x1 > 1)
-	{
-	  lSam += x1 - 1 ;
-	  vtxtPrintf (cigar, "%dS", x1 - 1) ;
-	}
-      
-      for (ii = 0 ; ii < iMax - 1 ; ii++, ap++)
-	{
-	  lSam += exportOneSamExon (bb, isDown, cigar, ap, nMp, nSubp, nInsp, nDelp, dnaG) ;
-
-	  int dx = ap[1].x1 - ap[0].x2 - 1 ;
-	  if (dx > 0)
-	    {
-	      lSam += dx ;
-	      vtxtPrintf (cigar, "%dS", dx) ;
-	    }
-	  if (dx < 0)
-	    {
-	      ap[1].x1 += dx ;
-	      ap[1].a1 += dx ;
-	    }
-
-	  int da = ap[1].a1 - ap[0].a2 - 1 ;
-	  if (da > 0)
-	    {
-	      if (da > 20)
-		vtxtPrintf (cigar, "%dN", da) ;
-	      else
-		vtxtPrintf (cigar, "%dD", da) ;
-	      *nGapp += da ;
-	    }
-	}
-
-      lSam += exportOneSamExon (bb, isDown, cigar, ap, nMp, nSubp, nInsp, nDelp, dnaG) ;
-      
-      /* gap en queue */
-      x2 = ap->x2 ;
-      if (x2 < dnaMax)
-	{
-	  vtxtPrintf (cigar, "%dS", dnaMax - x2) ;
-	  lSam += dnaMax - x2 ;
-	}
-      
-    }
-  else
-    {
-      ap += iMax - 1 ;
-
-      /* gap en tete */
-      x2 = ap->x2 ;
-      if (x2 < dnaMax)
-	{
-	  lSam += dnaMax - x2 ;
-	  vtxtPrintf (cigar, "%dS", dnaMax - x2) ;
-	}
-      
-      for (ii = 0 ; ii < iMax - 1 ; ii++, ap--)
-	{
-	  lSam += exportOneSamExon (bb, isDown, cigar, ap, nMp, nSubp, nInsp, nDelp, dnaG) ;
-	  int dx = ap[0].x1 - ap[-1].x2 - 1 ;
-	  if (dx > 0)
-	    {
-	      lSam += dx ;
-	      vtxtPrintf (cigar, "%dS", dx) ;
-	    }
-	  if (dx < 0)
-	    {
-	      ap[-1].x2 += dx ;
-	      ap[-1].a2 -= dx ;
-	    }
-
-	  int da = ap[-1].a2 - ap[0].a1 - 1 ;
-	  if (da > 0)
-	    {
-	      if (da > 20)
-		vtxtPrintf (cigar, "%dN", da) ;
-	      else
-		vtxtPrintf (cigar, "%dD", da) ;
-	      *nGapp += da ;
-	    }
-	}
-      lSam += exportOneSamExon (bb, isDown, cigar, ap, nMp, nSubp, nInsp, nDelp, dnaG) ;
-      /* gap en queue */
-      x1 = ap->x1 ;
-      if (x1 > 1)
-	{
-	  vtxtPrintf (cigar, "%dS", x1 - 1) ;
-	  lSam += x1 - 1 ;
-	}
-    }
-  return lSam ;
-} /* exportOneSamCigar */
+/* The CIGAR is computed base by base in sa.tabular.c: saAlignWalk */
 
 /*********************************************************************/
 
-static int exportOneSam (ACEOUT ao, ACEOUT aoe, const PP *pp, BB *bb, vTXT record, vTXT cigar, Array cigarettes, Array errors, ALIGN *ap0, long int i0, long int aMax)
+/* number of exons of the chain starting at ap */
+static int samExons (BigArray aligns, ALIGN *ap)
 {
-  AC_HANDLE h = ac_new_handle () ;
+  ALIGN *up = ap, *lastp = bigArrp (aligns, bigArrayMax (aligns) - 1, ALIGN) ;
+
+  while (up <= lastp && up->read == ap->read && up->chain == ap->chain && up->chrom == ap->chrom)
+    up++ ;
+  return up - ap ;
+} /* samExons */
+
+/*********************************************************************/
+/* Locate the first exon of the primary alignment of a read, given any exon ii of this read
+ * This is chain 1, the best alignment or the best pair, or the first alignment if there is no chain 1
+ */
+static ALIGN *samPrimary (BigArray aligns, long int ii)
+{
+  long int iMax = bigArrayMax (aligns) ;
+  int read = bigArrp (aligns, ii, ALIGN)->read ;
+  ALIGN *ap ;
+
+  while (ii > 0 && bigArrp (aligns, ii - 1, ALIGN)->read == read)
+    ii-- ;
+  for (long int jj = ii ; jj < iMax && (ap = bigArrp (aligns, jj, ALIGN))->read == read ; jj++)
+    if (ap->chain == 1)
+      return ap ;
+  return bigArrp (aligns, ii, ALIGN) ;
+} /* samPrimary */
+
+/*********************************************************************/
+/* does the alignment ap of a read declare that it is paired to the alignment bp of the other read */
+static BOOL samIsPairedTo (ALIGN *ap, ALIGN *bp)
+{
+  int b1 = bp->chainA1 < bp->chainA2 ? bp->chainA1 : bp->chainA2 ;
+
+  return ap->mateChrom && ap->mateChrom >> 1 == bp->chrom >> 1 && ap->mateA1 == b1 
+    && (ap->chainA1 < ap->chainA2) != (bp->chainA1 < bp->chainA2) ;
+} /* samIsPairedTo */
+
+/*********************************************************************/
+/* Find the alignment of the other read of the pair corresponding to the alignment starting at position ii
+ *   if possible its compatible mate, otherwise its primary alignment, or zero if the other read is not aligned
+ * The alignments are sorted by read, so the 2 reads of a pair, 2n and 2n+1, are contiguous
+ */
+static ALIGN *samMate (BigArray aligns, long int ii, BOOL *isCompatiblep)
+{
+  long int iMax = bigArrayMax (aligns) ;
+  ALIGN *ap = bigArrp (aligns, ii, ALIGN), *bp, *bp1 ;
+  int read = ap->read, mate = read ^ 0x1 ;
+  int step = mate > read ? 1 : -1 ;
+
+  *isCompatiblep = FALSE ;
+  while (ii >= 0 && ii < iMax && bigArrp (aligns, ii, ALIGN)->read == read)
+    ii += step ;
+  if (ii < 0 || ii >= iMax || bigArrp (aligns, ii, ALIGN)->read != mate)
+    return 0 ;
+
+  bp1 = samPrimary (aligns, ii) ;
+  if (samIsPairedTo (ap, bp1) || samIsPairedTo (bp1, ap))
+    { *isCompatiblep = TRUE ; return bp1 ; }
+  if (ap->mateChrom)
+    {
+      while (ii > 0 && bigArrp (aligns, ii - 1, ALIGN)->read == mate)
+	ii-- ;
+      for ( ; ii < iMax && (bp = bigArrp (aligns, ii, ALIGN))->read == mate ; ii++)
+	if (samIsPairedTo (ap, bp))
+	  { *isCompatiblep = TRUE ; return bp ; }
+    }
+  return bp1 ;
+} /* samMate */
+
+/*********************************************************************/
+
+/* export the alignment starting at position i0 as a single line, return the number of exported exons
+ * isContinuation is set if the exons of a chain are not colinear and cannot be exported on a single line
+ */
+static int exportOneSam (ACEOUT ao, ACEOUT aoe, const PP *pp, BB *bb, vTXT record, vTXT cigar, long int i0, BOOL isContinuation)
+{
   const char *run = dictName (pp->runDict, bb->run) ;
   DICT *dictG = pp->bbG.dict ;
   DICT *dict = bb->dict ;
-  ALIGN *ap = ap0 ;
-  long int ii ;
-  int kMax = 0 ;
+  ALIGN *ap = bigArrp (bb->aligns, i0, ALIGN) ;
   int flag = 0 ;
   int read = ap->read ;
-  int chain = ap->chain ;
   int chrom = ap->chrom >> 1 ;
-  int mate = 0 ;
   BOOL isDown = (ap->a1 <= ap->a2 ? TRUE : FALSE)  ;
-  int chainA1 = ap->a1 ;
-  int chainA2 = ap->a2 ;
-  BOOL pairedEnd = bb->rc.pairedEnd ;
+  /* rc.pairedEnd is not set for the interleaved files, and a fastc file may contain pairs and single reads */
+  int read2 = read ^ 0x1 ;
+  BOOL pairedEnd = bb->runStat.p.nPairs > 0 && read2 < arrayMax (bb->dnas) && arr (bb->dnas, read2, Array) ? TRUE : FALSE ;
+  BOOL isCompatiblePair = FALSE ;
   BOOL mateIsDown = TRUE ;
-  BOOL isPrimary = ap->chain == 1 ? TRUE : FALSE ;
-  BOOL isSecondary = FALSE ;
-  BOOL isSupplementary = FALSE ;
-  BOOL isOrphan = FALSE ; 
+  int mateChrom = 0, mateA1 = 0, mateA2 = 0 ;  /* other read of the pair, mateA1 <= mateA2 */
+  BOOL isSecondary = samPrimary (bb->aligns, i0)->chain == ap->chain ? FALSE : TRUE ;
+  BOOL isSupplementary = isContinuation ;
   Array dna = arr (bb->dnas, read, Array) ;
-  int chromA = ap->chrom ;
-  Array dnaG = arr (pp->bbG.dnas, chromA >> 1, Array) ;
-  int nM = 0, nSub = 0, nIns = 0, nDel = 0, nGap = 0 ;
+  ALIGNWALK wk ;
 
   vtxtClear (record)  ;
   
-  /* a chain [i0, iMax[, is reported as a single CIGAR */
-  chainA1 = ap->chainA1 ;
-  for (ii = i0, ap = ap0 ; ii < aMax && ap->chain == chain && ap->read == read ; ii++, ap++)
-    kMax++ ;
-
-  ap = ap0 ;
-  if (ap->chain == 1)
-    isPrimary = TRUE ;
-  else
-    {
-      isPrimary = FALSE ;
-      if (0) /* ATTENTION: meaning not clear */
-	isSupplementary = TRUE ;
-      else
-	isSecondary = TRUE ;
+  /* a chain is reported as a single CIGAR */
+  int nExons = saAlignWalk (pp, bb, ap, samExons (bb->aligns, ap), &wk, 0, cigar) ;
+  if (! nExons)
+    { /* should never happen */
+      aceOutf (aoe, "ERROR: empty alignment of read %s\n", dictName (dict, read >> 1)) ;
+      return 1 ;
     }
+  int chainA1 = isDown ? wk.a1 : wk.a2 ;  /* leftmost aligned base on the target */
+  int chainA2 = isDown ? wk.a2 : wk.a1 ;
 
   /* if PAIRS locate mate */
-  if (isPrimary && pairedEnd && ! mate)  
-    isOrphan = TRUE ;
-  
+  if (pairedEnd)
+    {
+      ALIGN *bp = samMate (bb->aligns, i0, &isCompatiblePair) ;
+      ALIGNWALK wk2 ;
+
+      if (bp && saAlignWalk (pp, bb, bp, samExons (bb->aligns, bp), &wk2, 0, 0))
+	{
+	  mateIsDown = (wk2.a1 <= wk2.a2) ? TRUE : FALSE ;
+	  mateChrom = bp->chrom >> 1 ;
+	  mateA1 = mateIsDown ? wk2.a1 : wk2.a2 ;
+	  mateA2 = mateIsDown ? wk2.a2 : wk2.a1 ;
+	}
+    }
   
   /* there are 11 mandatory columns */
-  vtxtPrintf (record, "%s/%s%s", run, dictName (dict, read >> 1), (pairedEnd ? ((read & 0x1 )? "<" : ">") : "")) ; 
+  /* the 2 reads of a pair must have the same name, they are identified by the flags 0x40 and 0x80 */
+  vtxtPrintf (record, "%s/%s", run, dictName (dict, read >> 1)) ;
   flag = 0 ;
         /* SAM flag
        * 0x4  0x8 unaligned 
@@ -322,17 +178,17 @@ if (1)
       /* this read belongs to a pair */
       if (pairedEnd) flag |= 0x1 ;
       /* all segments are well and compatibly aligned */
-      if (pairedEnd && mate) flag |= 0x2 ;
+      if (isCompatiblePair) flag |= 0x2 ;
       /* unmapped read */
       if (! ap->chrom) flag |= 0x4 ;  
       /* orphan pair-mate is unmapped */
-      if (pairedEnd && isOrphan) flag |= 0x8 ;
+      if (pairedEnd && ! mateChrom) flag |= 0x8 ;
       /* the seq is given in the orientation of the genome
        * the flags say if the shown read is the complement of 
        * read found on the machine fastq file 16 == 0x10,  32 == 0x20
        */
       if (! isDown) flag |= 0x10 ;
-      if (mate && ! mateIsDown) flag |= 0x20 ;
+      if (mateChrom && ! mateIsDown) flag |= 0x20 ;
       /* i am read 1 of a pair or first or central part of a composite */
       if (pairedEnd && ((read & 0x1) == 0)) flag |= 0x40 ;
       /* i am read 2 of a pair, or last or central part of a composite 128 == 0x80*/
@@ -355,14 +211,7 @@ if (1)
   vtxtPrintf (record, "\t%d", flag) ;
   vtxtPrintf (record, "\t%s", dictName (dictG, chrom)) ;
 
-  if (0 && ap->read == 187746 && chrom==10)
-    invokeDebugger () ;
-  /* a chain [i0, iMax[, is reported as a single CIGAR */
-  chainA1 = ap->chainA1 ;
-  chainA2 = ap->chainA2 ;
-    
-  vtxtPrintf (record, "\t%d", chainA1 < chainA2 ? chainA1 : chainA2) ;    
-  ap = ap0 ;
+  vtxtPrintf (record, "\t%d", chainA1) ;    
   if (1)
     {
       /* mapping quality, copied from magicBlast */
@@ -379,35 +228,19 @@ if (1)
       vtxtPrintf (record, "\t%d", mapq) ;
     }
     
-  /* CIGAR */
-  int lSam = exportOneSamCigar (bb, cigar, ap0, kMax, dna, dnaG, &nM, &nSub, &nIns, &nDel, &nGap) ;
-  int da = arrayMax (dna) - lSam ;
-  if (da == 0) /* success */
-    vtxtPrintf (record, "\t%s", vtxtPtr (cigar)) ;
-  else
-    {
-      aceOutf (aoe, "ERROR: Cigar error in lSam != dnaMax:%d != %d %s\n>%s\n"
-	       , lSam, arrayMax(dna), vtxtPtr (cigar) ? vtxtPtr (cigar) : "-"
-	       , dictName (dict, read >> 1)
-	       )  ;
+  /* CIGAR, in the orientation of the target */
+  vtxtPrintf (record, "\t%s", vtxtPtr (cigar)) ;
+
+  /* other read of the pair */
+  if (mateChrom && mateChrom != chrom)
+    vtxtPrintf (record, "\t%s\t%d\t0", dictName (dictG, mateChrom), mateA1) ;
+  else if (mateChrom)
+    { /* length of the template: from the leftmost to the rightmost base of the 2 reads, negative for the rightmost read */
+      int tLen = (chainA2 > mateA2 ? chainA2 : mateA2) - (chainA1 < mateA1 ? chainA1 : mateA1) + 1 ;
       
-      if (da > 0 && da < 6)
-	{
-	  vtxtPrintf (record, "\t%s%dS", vtxtPtr (cigar), da) ;
-	  aceOutf (aoe, "PADDED\n") ;
-	}
-      else
-	{
-	  Array dnaR = dnaCopy (dna) ;
-	  dnaDecodeArray (dnaR) ;
-	  aceOutf (aoe, "%s\n", arrp (dnaR, 0, char)) ;
-	  ac_free (dnaR) ;
-	  goto done ;
-	}
-    }
-  if (ap->mateChrom && ap->mateA1)
-    {
-      vtxtPrintf (record, "\t%s\t%d\t%d", dictName (dictG, ap->mateChrom >> 1), ap->mateA1, ap->pairLength) ;
+      if (chainA1 > mateA1 || (chainA1 == mateA1 && (read & 0x1)))
+	tLen = - tLen ;
+      vtxtPrintf (record, "\t=\t%d\t%d", mateA1, tLen) ;
     }
   else
     vtxtPrintf (record, "\t*\t0\t0") ;    
@@ -476,43 +309,40 @@ if (1)
   
   vtxtPrintf (record, "\tNH:i:%d", ap->nChains) ; /* px->uu */ ;
   vtxtPrintf (record, "\tAS:i:%d", ap->pairScore ? ap->pairScore : ap->chainScore) ;
-  vtxtPrintf (record, "\tNM:i:%d", nSub + nIns + nDel) ;
-  vtxtPrintf (record, "\tmt:i:%d", 1) ; /* mult */
+  vtxtPrintf (record, "\tNM:i:%d", wk.nSub + wk.nIns + wk.nDel) ;
+  vtxtPrintf (record, "\tmt:i:%d", bb->multiplicity ? arr (bb->multiplicity, read, int) : 1) ; /* number of identical reads merged in this record */
   /* vtxtPrintf (record, "\tMD:Z:0") ; */
   
   aceOutf (ao, "%s\n", vtxtPtr (record)) ;
   
- done:
-  ac_free (h) ;
-  return kMax ;
+  return nExons ;
 } /* exportOneSam */
 
 /**************************************************************/
-/* return the number of consumed ap (must be >=1) */
 int saSamExport (ACEOUT ao, ACEOUT aoe, const PP *pp, BB *bb)
 {
   AC_HANDLE h = ac_new_handle () ;
-  ALIGN *ap = bigArrp (bb->aligns, 0, ALIGN) ;
   long int ia, aMax = bigArrayMax (bb->aligns) ;
   vTXT record = vtxtHandleCreate (h) ;
   vTXT cigar = vtxtHandleCreate (h) ;
-  Array cigarettes = arrayHandleCreate (1024, SAMCIGAR, h) ;
-  Array errors = arrayHandleCreate (1024, A_ERR, h) ;
-  int read, chain ;
 
-  for (ia = 0, read = chain = 0 ; ia < aMax ; ia++, ap++)
+  for (ia = 0 ; ia < aMax ; )
     {
-      int k = 1 ;
-      if (ap->read != read || ap->chain != chain)
-	k = exportOneSam (ao, aoe, pp, bb, record, cigar, cigarettes, errors, ap, ia, aMax) ;
-      read = ap->read ;
-      chain = ap->chain ;
-      ap += k - 1 ;
-      ia += k - 1 ;
+      ALIGN *ap = bigArrp (bb->aligns, ia, ALIGN) ;
+      int n = samExons (bb->aligns, ap) ;
+
+      if (! ap->read)
+	ia += n ;
+      else  /* usually, the n exons are exported on a single line */
+	for (int k = 0 ; k < n ; )
+	  {
+	    int dk = exportOneSam (ao, aoe, pp, bb, record, cigar, ia, k ? TRUE : FALSE) ;
+	    k += dk ; ia += dk ;
+	  }
     }
   ac_free (h) ;
   return 1 ;
-} /* exportSamDo */
+} /* saSamExport */
 
 /**************************************************************/
 
@@ -542,8 +372,9 @@ ACEOUT saSamCreateFile (const PP *pp, BB *bb, BOOL isError, AC_HANDLE h)
   
   if (! isError)
     {
-      aceOutf (ao, "@HD VN:1.5\tSO:queryname\n") ;
-      aceOutf (ao, "@PG ID:1\tPN:Magic\tVN:%s\n", VERSION) ;
+      /* the separators must be tabs, otherwise samtools refuses the file, the alignments are grouped by read but not sorted */
+      aceOutf (ao, "@HD\tVN:1.5\tSO:unsorted\tGO:query\n") ;
+      aceOutf (ao, "@PG\tID:1\tPN:Magic\tVN:%s\n", VERSION) ;
       
       for (int chrom = 1 ; chrom <= dictMax (dictG) ; chrom++)
 	{

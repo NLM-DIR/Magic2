@@ -500,6 +500,12 @@ typedef struct alignStruct {
   Array errors ;
 } __attribute__((aligned(32))) ALIGN ;
 
+typedef struct alignWalkStruct { /* exact description of an alignment, see saAlignWalk in sa.tabular.c */
+  int x1, x2 ;  /* first and last aligned base of the read, x1 <= x2 */
+  int a1, a2 ;  /* corresponding positions on the target, a1 > a2 on minus strand */
+  int nMatch, nSub, nIns, nDel ; /* number of bases */
+} ALIGNWALK ;
+
 typedef struct geneBoxStruct {
   int chrom ;
   int a1, a2 ; 
@@ -691,6 +697,7 @@ void saWiggleCumulate (const PP *pp, BB *bb) ;
 GeneCounts saWiggleExport (PP *pp) ;
 
 /* sa.tabular */
+int saAlignWalk (const PP *pp, BB *bb, ALIGN *ap, int n, ALIGNWALK *wp, vTXT btop, vTXT cigar) ;
 ACEOUT saTabularCreateFile (const PP *pp, int run, AC_HANDLE h) ;
 void saExportTabular (ACEOUT ao, const PP *pp, BB *bb) ;
 

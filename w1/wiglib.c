@@ -504,6 +504,119 @@ void wigCountGenes (WIG wig, BigArray geneB, BigArray geneC, long int *cumuls, c
 } /* wigCountGenes */
 
 /**************************************************************/
+/* In an unstranded library, the 2 strands are added and all the claims on a segment compete, whatever their strand
+ * This is easy because the segments of the 2 strands have the same borders, see refineGeneBoxes in sa.gff.c
+ *   wigSegmentCumuls is called for each strand of the wiggle, so the 2 wiggles are not needed at the same time in memory
+ *   wigCountGenesUnstranded is then called once
+ * segC is indexed by the first claim of each segment, cumuls by the best type of the segment, 1:intron, 2:UTR, 4:CDS
+ */
+#define SAMESEGMENT(_up,_vp) ((_up)->a1 == (_vp)->a1 && (_up)->a2 == (_vp)->a2)
+
+void wigSegmentCumuls (WIG wig, BigArray geneB, BigArray segC, long int *cumuls)
+{
+  long int ib, jb, ibMax = geneB ? bigArrayMax (geneB) : 0 ;
+  GBX *gb, *gb2 ;
+
+  if (! segC || ! ibMax || ! arrayMax (wig->aa))
+    return ;
+
+  for (ib = 0, gb = bigArrp (geneB, 0, GBX) ; ib < ibMax ; ib = jb, gb = gb2)
+    {
+      int flag = 0 ;
+      long int cumul ;
+
+      for (jb = ib, gb2 = gb ; jb < ibMax && SAMESEGMENT (gb, gb2) ; jb++, gb2++)
+	if ((gb2->flag & 0x7) > flag)
+	  flag = gb2->flag & 0x7 ;
+      if (gb->a2 < wig->posMin)
+	continue ;
+      cumul = wigSegmentCumul (wig, gb->a1, gb->a2) ;
+      if (! cumul)
+	continue ;
+      bigArray (segC, ib, long int) += cumul ;
+      cumuls[flag] += cumul ;
+    }
+} /* wigSegmentCumuls */
+
+/**************************************************************/
+
+void wigCountGenesUnstranded (BigArray geneB, BigArray geneC, BigArray segC)
+{
+  AC_HANDLE h = 0 ;
+  long int ib, jb, ibMax = geneB ? bigArrayMax (geneB) : 0 ;
+  long int segMax = segC ? bigArrayMax (segC) : 0 ;
+  GBX *gb, *gb2, *vp ;
+  BigArray own = 0 ;  /* exonic coverage of each gene on its own segments */
+
+  if (! geneC || ! ibMax || ! segMax)
+    return ;
+  h = ac_new_handle () ;
+  own = bigArrayHandleCreate (bigArrayMax (geneC)/2 + 1024, long int, h) ;
+
+  /* pass 0: attribute the unambiguous segments, pass 1: share the ambiguous segments */
+  for (int pass = 0 ; pass < 2 ; pass++)
+    for (ib = 0, gb = bigArrp (geneB, 0, GBX) ; ib < ibMax && ib < segMax ; ib = jb, gb = gb2)
+      {
+	long int cumul = bigArr (segC, ib, long int), given = 0 ;
+	long int gene1 = 0 ;     /* exonic gene */
+	int nExonic = 0, nIntronic = 0 ;
+	double total = 0, z = 0 ;
+
+	for (jb = ib, gb2 = gb ; jb < ibMax && SAMESEGMENT (gb, gb2) ; jb++, gb2++)
+	  {
+	    if (gb2->flag & 0x6)
+	      {
+		if (! gb2->gene) continue ;
+		for (vp = gb ; vp < gb2 ; vp++)  /* same gene annotated on both strands */
+		  if ((vp->flag & 0x6) && vp->gene == gb2->gene)
+		    break ;
+		if (vp < gb2) continue ;
+		nExonic++ ; gene1 = gb2->gene ;
+		if (pass)
+		  total += bigArray (own, gb2->gene, long int) ;
+	      }
+	    else if (gb2->flag & 0x1)
+	      nIntronic++ ;
+	  }
+	if (! cumul)
+	  continue ;
+
+	if (pass == 0)
+	  {
+	    if (nExonic == 1)
+	      {
+		bigArray (geneC, 2*gene1, long int) += cumul ;
+		bigArray (geneC, 2*gene1 + 1, long int) += cumul ;
+		bigArray (own, gene1, long int) += cumul ;
+	      }
+	    else if (! nExonic && nIntronic == 1 && gb->gene) /* a single claim, hence gb */
+	      bigArray (geneC, 2*gb->gene + 1, long int) += cumul ;
+	  }
+	else if (nExonic > 1)
+	  for (vp = gb ; vp < gb2 ; vp++)
+	    {
+	      GBX *wp ;
+	      long int gg = vp->gene ;
+
+	      if (! (vp->flag & 0x6) || ! gg) continue ;
+	      for (wp = gb ; wp < vp ; wp++)
+		if ((wp->flag & 0x6) && wp->gene == gg)
+		  break ;
+	      if (wp < vp) continue ;
+	      z += total > 0 ? bigArray (own, gg, long int) / total : 1.0 / nExonic ;
+	      /* round the cumulated share, so that the sum of the shares is exactly cumul */
+	      long int share = (long int) (z * cumul + 0.5) - given ;
+	      if (share <= 0) continue ;
+	      given += share ;
+	      bigArray (geneC, 2*gg, long int) += share ;
+	      bigArray (geneC, 2*gg + 1, long int) += share ;
+	    }
+      }
+  ac_free (h) ;
+} /* wigCountGenesUnstranded */
+#undef SAMESEGMENT
+
+/**************************************************************/
 
 #define BUF_SIZE (1 * 1024 * 1024)  // 1 MB - tune based on your system/disk and << pthread_create stack default size 4M 
 static void wigExportDo (WIG wig, const char *fNam,  BOOL bigWig, const char *indexName, BOOL gzo)

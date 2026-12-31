@@ -8,6 +8,9 @@
 
  * This code is public.
 
+ * saAlignWalk gives an exact base by base description of an alignment: coordinates, number of errors, BTOP and CIGAR
+ *   it is used here and in sa.sam.c, so the 2 formats always agree
+
  * This code exports the alignments in the tabular format of Magic-BLAST, one file per run
  *   The format is described in https://ncbi.github.io/magicblast/doc/output.html
  *   There is one line per alignment, i.e. all the exons of a chain are on the same line
@@ -49,8 +52,11 @@
 #define OVERHANG_TAB_MAX 30
 #define INTRON_TAB_MIN 21   /* a shorter gap is a deletion, as in sa.sam.c */
 
+typedef struct cigarOpStruct { char type ; int n ; } CIGAROP ;
+
 typedef struct btopStruct {
-  vTXT txt ;
+  vTXT txt ;                        /* BTOP string, may be zero */
+  Array ops ;                       /* CIGAROP in the orientation of the read, may be zero */
   int run ;                         /* matching bases, not yet exported */
   int nMatch, nSub, nIns, nDel ;
   BOOL started ;
@@ -59,13 +65,32 @@ typedef struct btopStruct {
 } BTOP ;
 
 /*********************************************************************/
+/* register a cigar operation, merge the successive operations of the same type */
+static void btopCigar (BTOP *bt, char type, int n)
+{
+  if (bt->ops)
+    {
+      int iMax = arrayMax (bt->ops) ;
+      CIGAROP *op = iMax ? arrp (bt->ops, iMax - 1, CIGAROP) : 0 ;
+
+      if (! op || op->type != type)
+	{ op = arrayp (bt->ops, iMax, CIGAROP) ; op->type = type ; op->n = 0 ; }
+      op->n += n ;
+    }
+} /* btopCigar */
+
+/*********************************************************************/
 /* register nMatch matching bases, or flush them if nMatch == 0 */
 static void btopMatch (BTOP *bt, int nMatch)
 {
   if (nMatch)
     { bt->run += nMatch ; bt->nMatch += nMatch ; }
   else if (bt->run)
-    { vtxtPrintf (bt->txt, "%d", bt->run) ; bt->run = 0 ; }
+    {
+      if (bt->txt) vtxtPrintf (bt->txt, "%d", bt->run) ;
+      btopCigar (bt, 'M', bt->run) ;
+      bt->run = 0 ;
+    }
 } /* btopMatch */
 
 /*********************************************************************/
@@ -73,7 +98,8 @@ static void btopMatch (BTOP *bt, int nMatch)
 static void btopPair (BTOP *bt, char ccRead, char ccTarget)
 {
   btopMatch (bt, 0) ;
-  vtxtPrintf (bt->txt, "%c%c", ccRead, ccTarget) ;
+  if (bt->txt) vtxtPrintf (bt->txt, "%c%c", ccRead, ccTarget) ;
+  btopCigar (bt, ccTarget == '-' ? 'I' : (ccRead == '-' ? 'D' : 'M'), 1) ;
 } /* btopPair */
 
 /*********************************************************************/
@@ -105,11 +131,22 @@ static void btopBlock (BTOP *bt, Array dna, Array dnaG, int x, int a, int n, BOO
 	  
 	  btopMatch (bt, 0) ;
 	  if (dx > 0)
-	    { vtxtPrintf (bt->txt, "_%d_", dx) ; bt->nIns += dx ; }
+	    {
+	      if (bt->txt) vtxtPrintf (bt->txt, "_%d_", dx) ;
+	      btopCigar (bt, 'I', dx) ; /* S is only allowed at the ends of a cigar */
+	      bt->nIns += dx ;
+	    }
 	  if (da >= INTRON_TAB_MIN)
-	    vtxtPrintf (bt->txt, "^%d^", da) ;
+	    {
+	      if (bt->txt) vtxtPrintf (bt->txt, "^%d^", da) ;
+	      btopCigar (bt, 'N', da) ;
+	    }
 	  else if (da > 0)
-	    { vtxtPrintf (bt->txt, "%%%d%%", da) ; bt->nDel += da ; }
+	    {
+	      if (bt->txt) vtxtPrintf (bt->txt, "%%%d%%", da) ;
+	      btopCigar (bt, 'D', da) ;
+	      bt->nDel += da ;
+	    }
 	}
       else if (n > 0)
 	{ bt->started = TRUE ; bt->x1 = x ; bt->a1 = a ; }
@@ -187,6 +224,63 @@ static BOOL btopExon (BTOP *bt, ALIGN *ap, Array dna, Array dnaG, int a1)
 } /* btopExon */
 
 /*********************************************************************/
+/* Describe an alignment formed of n exons, ap is the first one
+ * Return the number of exons actually described, it is less than n if the exons are not colinear
+ *   in this case, the caller should call again to describe the remaining exons
+ * On return *wp gives the coordinates and the number of errors, btop and cigar are optional
+ *   the BTOP string is in the orientation of the read, the CIGAR in the orientation of the target
+ */
+int saAlignWalk (const PP *pp, BB *bb, ALIGN *ap, int n, ALIGNWALK *wp, vTXT btop, vTXT cigar)
+{
+  AC_HANDLE h = cigar ? ac_new_handle () : 0 ;
+  BOOL isUp = ap->a1 > ap->a2 ? TRUE : FALSE ;
+  Array dna = arr (bb->dnas, ap->read, Array) ;
+  Array dnaG = arr (isUp ? pp->bbG.dnasR : pp->bbG.dnas, ap->chrom >> 1, Array) ;
+  int ln = arrayMax (dnaG) ;
+  int nExons = 0 ;
+  BTOP bt ;
+
+  memset (wp, 0, sizeof (ALIGNWALK)) ;
+  memset (&bt, 0, sizeof (BTOP)) ;
+  if (btop) vtxtClear (btop) ;
+  if (cigar) vtxtClear (cigar) ;
+  bt.txt = btop ;
+  bt.ops = cigar ? arrayHandleCreate (64, CIGAROP, h) : 0 ;
+
+  while (nExons < n && btopExon (&bt, ap + nExons, dna, dnaG, isUp ? ln - ap[nExons].a1 + 1 : ap[nExons].a1))
+    nExons++ ;
+  btopMatch (&bt, 0) ;
+
+  if (nExons)
+    {
+      wp->x1 = bt.x1 ; wp->x2 = bt.x2 ;
+      wp->a1 = isUp ? ln - bt.a1 + 1 : bt.a1 ;
+      wp->a2 = isUp ? ln - bt.a2 + 1 : bt.a2 ;
+      wp->nMatch = bt.nMatch ; wp->nSub = bt.nSub ;
+      wp->nIns = bt.nIns ; wp->nDel = bt.nDel ;
+    }
+  if (nExons && cigar)
+    {
+      int iMax = arrayMax (bt.ops) ;
+      int clip1 = bt.x1 - 1, clip2 = arrayMax (dna) - bt.x2 ;  /* bases not aligned at the ends of the read */
+      
+      if (isUp)
+	{ int dummy = clip1 ; clip1 = clip2 ; clip2 = dummy ; }
+      if (clip1 > 0)
+	vtxtPrintf (cigar, "%dS", clip1) ;
+      for (int i = 0 ; i < iMax ; i++)
+	{
+	  CIGAROP *op = arrp (bt.ops, isUp ? iMax - 1 - i : i, CIGAROP) ;
+	  vtxtPrintf (cigar, "%d%c", op->n, op->type) ;
+	}
+      if (clip2 > 0)
+	vtxtPrintf (cigar, "%dS", clip2) ;
+    }
+  ac_free (h) ;
+  return nExons ;
+} /* saAlignWalk */
+
+/*********************************************************************/
 /* the overhangs are read away from the alignment */
 static const char *tabOverhang (char *buf, Array dna, int x1, int x2, BOOL isLeft)
 {
@@ -214,18 +308,10 @@ static int tabExportOne (ACEOUT ao, const PP *pp, BB *bb, vTXT txt, ALIGN *ap, i
   int chrom = ap->chrom >> 1 ;
   BOOL isUp = ap->a1 > ap->a2 ? TRUE : FALSE ;
   Array dna = arr (bb->dnas, ap->read, Array) ;
-  Array dnaG = arr (isUp ? pp->bbG.dnasR : pp->bbG.dnas, chrom, Array) ;
-  int ln = arrayMax (dnaG) ;
   char buf[OVERHANG_TAB_MAX + 1] ;
-  BTOP bt ;
-  int nExons = 0 ;
+  ALIGNWALK wk ;
+  int nExons = saAlignWalk (pp, bb, ap, n, &wk, txt, 0) ;
 
-  memset (&bt, 0, sizeof (BTOP)) ;
-  vtxtClear (txt) ;
-  bt.txt = txt ;
-  while (nExons < n && btopExon (&bt, ap + nExons, dna, dnaG, isUp ? ln - ap[nExons].a1 + 1 : ap[nExons].a1))
-    nExons++ ;
-  btopMatch (&bt, 0) ;
   if (! nExons)  /* empty exon, should never happen */
     return 1 ;
 
@@ -237,18 +323,18 @@ static int tabExportOne (ACEOUT ao, const PP *pp, BB *bb, vTXT txt, ALIGN *ap, i
   aceOut (ao, dictName (dictG, chrom)) ;
   /* 3: percent identity */
   aceOut (ao, "\t") ;
-  aceOutPercent (ao, 100.0 * bt.nMatch / (bt.nMatch + bt.nSub + bt.nIns + bt.nDel)) ;
+  aceOutPercent (ao, 100.0 * wk.nMatch / (wk.nMatch + wk.nSub + wk.nIns + wk.nDel)) ;
   /* 4 5 6: not used */
   aceOut (ao, "\t0\t0\t0\t") ;
   /* 7 8: coordinates on the read */
-  aceOutInt (ao, bt.x1) ;
+  aceOutInt (ao, wk.x1) ;
   aceOut (ao, "\t") ;
-  aceOutInt (ao, bt.x2) ;
+  aceOutInt (ao, wk.x2) ;
   /* 9 10: coordinates on the target */
   aceOut (ao, "\t") ;
-  aceOutInt (ao, isUp ? ln - bt.a1 + 1 : bt.a1) ;
+  aceOutInt (ao, wk.a1) ;
   aceOut (ao, "\t") ;
-  aceOutInt (ao, isUp ? ln - bt.a2 + 1 : bt.a2) ;
+  aceOutInt (ao, wk.a2) ;
   /* 11 12: not used */
   aceOut (ao, "\t0.0\t99\t") ;
   /* 13: score */
@@ -270,15 +356,15 @@ static int tabExportOne (ACEOUT ao, const PP *pp, BB *bb, vTXT txt, ALIGN *ap, i
   aceOutInt (ao, compartment) ;
   /* 21 22: overhangs */
   aceOut (ao, "\t") ;
-  aceOut (ao, tabOverhang (buf, dna, bt.x1, bt.x2, TRUE)) ;
+  aceOut (ao, tabOverhang (buf, dna, wk.x1, wk.x2, TRUE)) ;
   aceOut (ao, "\t") ;
-  aceOut (ao, tabOverhang (buf, dna, bt.x1, bt.x2, FALSE)) ;
+  aceOut (ao, tabOverhang (buf, dna, wk.x1, wk.x2, FALSE)) ;
   /* 23 24: other read of the pair */
   if (ap->mateChrom && ap->mateA1)
     {
       /* mateA1 < mateA2 always, if this read is on the plus strand, the other read starts at mateA2 */
       int mate = isUp ? ap->mateA1 : ap->mateA2 ;
-      int me = isUp ? ln - bt.a1 + 1 : bt.a1 ;
+      int me = wk.a1 ;
       BOOL isDivergent = isUp ? me < mate : mate < me ;
       
       aceOut (ao, "\t") ;

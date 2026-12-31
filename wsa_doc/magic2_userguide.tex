@@ -1058,7 +1058,8 @@ reads exhibiting GT-AG (forward) vs.\ CT-AC (reverse) motifs.  Modern
 stranded protocols produce values below 1\% or above 99\%; unstranded
 protocols fall in the 40--60\% range.  Below 40\%, the library is treated as
 reverse, and the strands are exchanged in the intron tables, the coverage plots
-and the gene counts.  Use \code{--strand} to impose another choice.
+and the gene counts.  In an unstranded library, or if the run has too few introns,
+the reads of both strands are added in the gene counts.  Use \code{--strand} to impose another choice.
 
 \textbf{Expression index:}
 A preliminary expression index is computed by subtracting the

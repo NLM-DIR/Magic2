@@ -385,6 +385,8 @@ static void saParseR12Buffers (const PP *pp, BB *bb)
 	      bb->runStat.p.nPairs++ ;
 	      cp1 += saRegisterDna (bb, cp1, dnaArray, 1) ; /* register dna of read 1 */
 	    }
+	  else if (format == FASTC) /* single read, add an empty read 2, even if the file also contains pairs */
+	    array (bb->dnaRecords, arrayMax (bb->dnaRecords), DnaRecord).xId = 0 ;
 	  if (format == FASTQ || format == FASTQ2)
 	    cp1 += saRegisterQuality (bb, cp1, qualityArray) ;      /* register quality of read 1 */
 	}
@@ -407,7 +409,7 @@ static void saParseR12Buffers (const PP *pp, BB *bb)
 	  if (format == FASTQ2)
 	    cp1 += saRegisterQuality (bb, cp1, qualityArray) ;      /* register quality of read 2 */
 	}
-      if (! bb->nPairs)
+      if (! bb->nPairs && format != FASTC)
 	array (bb->dnaRecords, arrayMax (bb->dnaRecords), DnaRecord).xId = 0 ;
     }
   /* the whole buffer should have been parsed, never silently truncate a badly formatted file */

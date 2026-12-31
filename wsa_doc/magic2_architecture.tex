@@ -1550,9 +1550,9 @@ Some tools that interpret \texttt{I} strictly as a short sequencing
 insertion may flag the record; this is a known limitation of the
 BAM format for long-read structural variants.
 
-\textbf{[TODO --- implement and verify this CIGAR encoding for
-rafias in \texttt{wsa/sa.sam.c}, and test against samtools,
-IGV, and any downstream tools used in the Magic2 pipeline.]}
+This encoding is implemented in \texttt{wsa/sa.sam.c} and accepted by samtools.
+\textbf{[TODO --- test against IGV, and any downstream tools used in the
+Magic2 pipeline.]}
 
 Rafias are rarely encountered in Illumina data: short reads that
 hit an unreadable stretch typically fail to align altogether rather
@@ -2007,8 +2007,14 @@ An interval claimed by a single gene contributes its coverage integral
 to that gene directly.
 The difficult case is an interval claimed by two genes, classically a
 convergent pair sharing a 3$'$ UTR.
-In a stranded library the strand resolves it.
+In a stranded library the strand resolves it: each strand is counted
+separately, and an interval is ambiguous only if it is claimed by two genes of
+the same strand.
 In an unstranded library nothing in the data can.
+The coverage of the two strands is then added, and all the genes claiming the
+interval compete, whatever their strand.
+The same rule applies if the run has too few introns to reveal its strand
+(Section~\ref{sec:strand_library}).
 
 Magic2 defers such intervals rather than deciding them.
 Once every unambiguous interval has been attributed, the deferred signal
