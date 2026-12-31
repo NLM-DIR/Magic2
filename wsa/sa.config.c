@@ -802,6 +802,43 @@ void saRunParPublish (BB *bb, RUNPAR *rp)
   pthread_mutex_unlock (&runParMutex) ;
 } /* saRunParPublish */
 
+/*********************************************************************/
+/* Minimal length of an alignment on a target of length ln
+ *   max (12, ceil(log4(ln)) + 3)
+ * A random read matches over m bases about 6*ln/4^m times, this limit keeps this number below 0.1
+ */
+static int shortMinimum (long int ln)
+{
+  int m = 0 ;
+  
+  while (m < 31 && (1L << (2 * m)) < ln)
+    m++ ;
+  m += 3 ;
+  return m > SHORTREADMIN ? m : SHORTREADMIN ;
+} /* shortMinimum */
+
+/*********************************************************************/
+/* Parameters of a short-read library, i.e. micro-RNAs, the choices of the user are never modified
+ *   errCost 4 : otherwise the mismatches close to the ends of a 22 bases read would be clipped
+ *   minAli, minScore: the usual limits would reject all the micro-RNAs
+ */
+void saRunParShort (const PP *pp, RUNPAR *rp)
+{
+  rp->shortMode = TRUE ;
+  rp->errCost = pp->userErrCost ? pp->userErrCost : 4 ;
+  if (rp->isRna != 2 && rp->isRna != -2)
+    rp->isRna = 1 ;
+  for (int i = 0 ; i < 2 ; i++)
+    {
+      int m = shortMinimum (i ? pp->shortLength : pp->longLength) ;
+      rp->minAli[i] = pp->minAli > 0 ? pp->minAli : m ;
+      rp->minScore[i] = pp->minScore > 0 ? pp->minScore : m ;
+    }
+  rp->minLength = pp->userMinLength > 0 ? pp->userMinLength : rp->minAli[1] ;
+  if (rp->minLength < SHORTSEEDLENGTH)
+    rp->minLength = SHORTSEEDLENGTH ;
+} /* saRunParShort */
+
 /*************************************************************************************/
 /*************************************************************************************/
 /*********************************************************************/
@@ -908,12 +945,15 @@ int saConfigCheckTargetIndex (PP *pp)
 
   if (1)
     {
-      char *fNam = hprintf (h, "/cwsSmallGenes") ;
-      cp = filName (pp->indexName, fNam, "rb") ;
+      BOOL hasShort = FALSE ;  /* some short targets are declared in IDX/tConfig */
+      for (int ii = 0 ; pp->tArray && ii < arrayMax (pp->tArray) ; ii++)
+	if (ISSHORTCLASS (arrp (pp->tArray, ii, TC)->targetClass))
+	  hasShort = TRUE ;
+      cp = hasShort ? filName (pp->indexName, "/cwsShort.sortali", "rb") : 0 ;
       if (cp)
-	{
-	  pp->tFileBinaryCwsSmallGenesName = strnew (cp, pp->h) ;
-	}
+	pp->tFileBinaryCwsShortName = strnew (cp, pp->h) ;
+      else if (hasShort)
+	saIndexIsIncomplete (pp, "cwsShort.sortali", 1, 0, "file") ;
     }
 
   cp = filName (pp->indexName, "/dna.sortali", "rb") ;

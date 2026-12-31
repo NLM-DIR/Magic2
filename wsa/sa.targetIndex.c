@@ -111,17 +111,11 @@ Array saTargetParseConfig (PP *pp)
 	  if (!cp || !*cp || *cp == '#')
 	    continue ;
 	  cc = *cp ;
-	  if (!(cc >= 'A' && cc <= 'Z')) cc = 0 ; /* class small 's' is reserved for internal  small genes */
+	  if (!(cc >= 'A' && cc <= 'Z') && ! ISSHORTCLASS (cc)) cc = 0 ; /* lower-case classes are short targets */
 	  if (cp[1]) cc = 0 ;
 	  if (! cc)
-	    messcrash ("\n\nThe target class must be specified as a single character (A-Z), not %s,  at line %d of-T target config file %s\n Please try sortalign --help\n"
+	    messcrash ("\n\nThe target class must be specified as a single character, A-Z or a-z for the short targets, not %s,  at line %d of-T target config file %s\n Please try sortalign --help\n"
 		       , cp
-		       , line
-		       , tConfigFileName
-		       ) ;
-	  if (tc && tc->targetClass && (tc->targetClass < 'A' || tc->targetClass > 'Z'))
-	    messcrash ("\n\nThe target class must be specified as a single upper-case character [A-Z], not %c,  at line %d of -T target config file %s\n Please try sortalign --help\n"
-		       , cc
 		       , line
 		       , tConfigFileName
 		       ) ;
@@ -337,12 +331,13 @@ static void storeTargetIndex (PP *pp, int tStep)
 	  bigArrayMapWrite (bbG->cwsP[k], fNam) ;
 	}
     }
-  if (bbG->cwsSmallGenes)
-    {
-      fNam = hprintf (h, "%s/%scwsSmallGenes", pp->indexName, prefix) ;
-      bigArrayMapWrite (bbG->cwsSmallGenes, fNam) ;
-    }
   fprintf (stderr, "genomeCreateBinary exported %ld seed records\n", nn) ;
+  if (bbG->cwsShort)
+    {
+      fNam = hprintf (h, "%s/%scwsShort.sortali", pp->indexName, prefix) ;
+      bigArrayMapWrite (bbG->cwsShort, fNam) ;
+      fprintf (stderr, "genomeCreateBinary exported %ld seed records of length %d for the short targets\n", bigArrayMax (bbG->cwsShort), SHORTSEEDLENGTH) ;
+    }
 
   /* export the global DNA */
   fNam = hprintf (h, "%s/%sdna.sortali", pp->indexName, prefix) ;
@@ -479,6 +474,8 @@ void saTargetClassBonusRead (PP *pp)
  *   large class : a seed with over maxTargetRepeats copies is masked
  *   small class : a seed is never masked, but we only keep its first SMALLCLASSCOPIES copies.
  *       The seeds are sorted by target, hence successive seeds of a read select the same targets
+ *       In the index of the short targets, kk == -1, the seeds are so short that they are often repeated by chance
+ *         hence we keep up to maxTargetRepeats copies
  *   contaminants (B, V, negative bonus) : in addition, they lose all the seeds masked in the genome
  *       or present in a class with a positive bonus, since bacterial sequences are often contaminated by human repeats
  *
@@ -497,7 +494,7 @@ static BigArray GenomeAddSkips (const PP *pp, BigArray cws, BB *bb, int kk)
   unsigned int wordMax = 0xffffffff ;
 
 #ifdef USE_TORCH
-  if (kk == -1) return ;
+  if (kk == -1) return 0 ;
 #endif
   if (! maxRepeats)
     maxRepeats = (0x1 << 20) ; // 1 mega 
@@ -507,7 +504,7 @@ static BigArray GenomeAddSkips (const PP *pp, BigArray cws, BB *bb, int kk)
     {
       long int ks[21], cumul = 0 ;
       int cnt[256], seen[256] ;
-      int keep = maxRepeats < SMALLCLASSCOPIES ? maxRepeats : SMALLCLASSCOPIES ;
+      int keep = (kk == -1 || maxRepeats < SMALLCLASSCOPIES) ? maxRepeats : SMALLCLASSCOPIES ;
       int tcMax = dictMax (pp->bbG.dict) + 1 ;
       unsigned char *tcs = halloc (tcMax, 0) ; /* class of each target */
       
@@ -711,7 +708,7 @@ static void saParseTarget (const PP *pp, TC *tc, BB *bbG)
 	continue ;
       if (*cp == '>')
 	{
-	  char *cq = strchr (cp, ' ') ; if (cq) *cq = 0 ;
+	  char *cq = strpbrk (cp, " \t") ; if (cq) *cq = 0 ;
 	  vtxtClear (txt) ;
 	  vtxtPrintf (txt, "%c.%s", tc->targetClass, cp + 1) ;
 
@@ -726,7 +723,13 @@ static void saParseTarget (const PP *pp, TC *tc, BB *bbG)
 	      arrayMax (dnaBuf) = 0 ;
 	    }
 	  /* clip chromosome names on first space */
-	  dictAdd (bbG->dict, vtxtPtr (txt), &nn) ;
+	  if (! dictAdd (bbG->dict, vtxtPtr (txt), &nn)) /* otherwise the second sequence would silently replace the first one */
+	    messcrash ("\nDuplicate sequence name %s in the targets of class %c\n at line %d of file %s\n Please rename or remove this sequence, or declare the file with another class\n"
+		       , cp + 1
+		       , tc->targetClass
+		       , line
+		       , fileName
+		       ) ;
 	  if (dna) fprintf (stderr, "\t%d bases\n", arrayMax (dna)) ;
 	  fprintf (stderr, ".... found target ###%s###", dictName (bbG->dict, nn)) ;
 	  vtxtClear (txt) ;
@@ -767,7 +770,7 @@ static long int saTargetIndexCreateDo (PP *pp)
   AC_HANDLE h = ac_new_handle () ;
   Array tArray = pp->tArray ;
   BigArray cwsN[pp->nIndex] ;
-  BigArray cwsSmallGenes = 0 ;
+  BigArray cwsShort = 0 ;
   int nMax = arrayMax (tArray) ;
   TC *tc = 0 ;
   char tBuf[25] ;
@@ -800,41 +803,45 @@ static long int saTargetIndexCreateDo (PP *pp)
 
   bbG->h = ac_new_handle () ;
   bbG->length = 0 ;
-  bbG->dict = dictHandleCreate (1024, bbG->h) ;
+  bbG->dict = dictCaseSensitiveHandleCreate (1024, bbG->h) ; /* hsa-mir-21 is the precursor of hsa-miR-21 */
   bbG->dnas = arrayHandleCreate (1024, BigArray, bbG->h) ;
   bbG->cpuStats = arrayHandleCreate (128, CpuSTAT, bbG->h) ;
 	
-  for (int nn = 0, ntc = 0 ; nn < nMax ; nn++)
+  /* the long targets are parsed before the short targets, whatever their order in the config file */
+  for (int pass = 0 ; pass < 2 ; pass++)
     {
-      tc = arrayp (tArray, nn, TC) ;
-      RC rc ;
-
-      /* we need to parse the genome before the annotations */
-      if (tc->targetClass == 'A')
-	continue ; 
-      ntc++ ;
-
-      memset (&rc, 0, sizeof (RC)) ;
-      rc.fileName1 = tc->fileName ;
-      rc.format = tc->format ;
-      rc.run = nn + 1 ;
-      int ii0 = arrayMax (bbG->dnas) ;
-      saParseTarget (pp, tc, bbG) ;
-      tc->size = 0 ;
-      for (int ii = ii0 ; ii < arrayMax (bbG->dnas) ; ii++)
+      for (int nn = 0 ; nn < nMax ; nn++)
 	{
-	  Array dna = arr (bbG->dnas, ii, Array) ;
-	  tc->size += dna ? arrayMax (dna) : 0 ;
+	  tc = arrayp (tArray, nn, TC) ;
+	  
+	  /* we need to parse the genome before the annotations */
+	  if (tc->targetClass == 'A')
+	    continue ;
+	  if (pass != (ISSHORTCLASS (tc->targetClass) ? 1 : 0))
+	    continue ;
+	  
+	  int ii0 = arrayMax (bbG->dnas) ;
+	  saParseTarget (pp, tc, bbG) ;
+	  tc->size = 0 ;
+	  for (int ii = ii0 ; ii < arrayMax (bbG->dnas) ; ii++)
+	    {
+	      Array dna = arr (bbG->dnas, ii, Array) ;
+	      tc->size += dna ? arrayMax (dna) : 0 ;
+	    }
+	  if (pass)
+	    pp->shortLength += tc->size ;
+	  else
+	    pp->longLength += tc->size ;
 	}
-      if (0)
-	{
-	  int mem = 0, mx = 0 ; /* megaBytes */
-	  messAllocStatus (&mem) ;
-	  messAllocMaxStatus (&mx) ;
-	  fprintf (stderr, "=== Allocated %d Mb, max %d Mb\n", mem, mx) ;
-	}
+      if (! pass)
+	bbG->lastBigSeq = arrayMax (bbG->dnas) ? arrayMax (bbG->dnas) : 1 ; /* entry zero is not used */
     }
-  bbG->lastBigSeq = arrayMax (bbG->dnas) ;
+  if (pp->shortLength > SHORTTARGETMAX)
+    messcrash ("\nThe cumulated length of the short targets, i.e. the lower-case classes of file -T %s, is %ld bases, this exceeds the limit of %d bases\n Please check that the genome is declared with an upper-case G\n"
+	       , pp->tConfigFileName
+	       , pp->shortLength
+	       , SHORTTARGETMAX
+	       ) ;
 
   if (! pp->tStep)
     { /* default step, it depends on the cumulated length of all the targets */
@@ -849,7 +856,18 @@ static long int saTargetIndexCreateDo (PP *pp)
   /* automatic properties of the target classes */
   saTargetClassInit (pp, bbG) ;
 
-  /* parse the annotations */
+  /* parse the annotations
+   * the letter case may differ between the genome and the annotations, i.e. chr1 and Chr1
+   * so during this parsing we use a case insensitive list of the long targets, with the same numbers
+   * unless two long targets only differ by the case
+   */
+  DICT *caseSensitiveDict = bbG->dict ;
+  DICT *noCaseDict = dictHandleCreate (1024, h) ;
+  BOOL ok = TRUE ;
+  for (int ii = 1 ; ok && ii < bbG->lastBigSeq ; ii++)
+    ok = dictAdd (noCaseDict, dictName (bbG->dict, ii), 0) ;
+  if (ok)
+    bbG->dict = noCaseDict ;
   for (int nn = 0 ; nn < nMax ; nn++)
     {
       tc = arrayp (tArray, nn, TC) ;
@@ -862,6 +880,7 @@ static long int saTargetIndexCreateDo (PP *pp)
 	    saGffParser (pp, tc) ;
 	}
     }
+  bbG->dict = caseSensitiveDict ;
 
   /* export the target lengths */
   ACEOUT aoChromLengths = 0 ;
@@ -903,8 +922,6 @@ static long int saTargetIndexCreateDo (PP *pp)
     {
       tc = arrayp (tArray, nn, TC) ;
 
-      if (tc->targetClass && (tc->targetClass < 'A' || tc->targetClass > 'Z'))
-	messcrash ("\n The target class must be specified as a single upper case character [A-Z] not %c in the target configuration file", tc->targetClass) ;
       if (0 && ! strchr ("GMCRTEBVA", tc->targetClass))
 	messcrash ("\n Unrecognized class %c in target configuration, please try sortalign --help", tc->targetClass) ;
     }
@@ -947,11 +964,11 @@ static long int saTargetIndexCreateDo (PP *pp)
   pp->nIndex = NN ;
   
   saCodeSequenceSeeds (pp, bbG, pp->tStep) ;
-  if (pp->smallGenes)
-    {
-      saCodeSmallGenesSeeds (pp, bbG) ;
-      cwsSmallGenes = bbG->cwsSmallGenes ;
-      bbG->cwsSmallGenes = 0 ;
+  if (pp->shortLength)
+    { /* additional index of the short targets */
+      saCodeShortSeeds (pp, bbG) ;
+      cwsShort = bbG->cwsShort ;
+      bbG->cwsShort = 0 ;
     }
   if (pp->knownIntrons)
     saCodeIntronSeeds (pp, bbG) ;
@@ -989,8 +1006,8 @@ static long int saTargetIndexCreateDo (PP *pp)
     }
 #ifdef USE_TORCHzzzz
 #else
-  if (cwsSmallGenes)
-    bbG->gpu += saSort (cwsSmallGenes, 1) ;   /* unsigned cwOrder */
+  if (cwsShort)
+    bbG->gpu += saSort (cwsShort, 1) ;   /* unsigned cwOrder */
 #endif
 
   t2 = clock () ;
@@ -1015,9 +1032,9 @@ static long int saTargetIndexCreateDo (PP *pp)
       bbG->cwsN[kk] = GenomeAddSkips (pp, cwsN[kk], bbG, kk) ;
       bigArrayDestroy (cwsN[kk]) ; cwsN[kk] = 0 ;
     }
-  if (cwsSmallGenes)
-    bbG->cwsSmallGenes = GenomeAddSkips (pp, cwsSmallGenes, bbG, -1) ;
-  bigArrayDestroy (cwsSmallGenes) ;
+  if (cwsShort)
+    bbG->cwsShort = GenomeAddSkips (pp, cwsShort, bbG, -1) ;
+  bigArrayDestroy (cwsShort) ;
 
   storeTargetIndex (pp, pp->tStep) ;
   
@@ -1172,7 +1189,7 @@ static long int genomeParseBinary (const PP *pp, BB *bbG)
   /* initialise the bbG (genome) block */
   bbG->h = ac_new_handle () ;
   bbG->cpuStats = arrayHandleCreate (128, CpuSTAT, bbG->h) ;
-  bbG->dict = dict = dictHandleCreate (128, 0) ; // was bbG->h so it is not killed if we still export the wiggles late
+  bbG->dict = dict = dictCaseSensitiveHandleCreate (128, 0) ; // was bbG->h so it is not killed if we still export the wiggles late
   
   /* memory map the target DNA, seed Index, and Identifiers */
   BOOL READONLY = TRUE ;
@@ -1188,11 +1205,8 @@ static long int genomeParseBinary (const PP *pp, BB *bbG)
       bbG->cwsN[k] = bigArrayMapRead (fNam, CW, READONLY, 0) ; /* memory map the seed index */
       nn += bigArrayMax (bbG->cwsN[k]) ;
     }
-  if (pp->tFileBinaryCwsSmallGenesName)
-    {
-      fNam = pp->tFileBinaryCwsSmallGenesName ;
-      bbG->cwsSmallGenes = bigArrayMapRead (fNam, CW, READONLY, 0) ; /* memory map the seed index */
-    }
+  if (pp->tFileBinaryCwsShortName)
+    bbG->cwsShort = bigArrayMapRead (pp->tFileBinaryCwsShortName, CW, READONLY, 0) ; /* memory map the seed index of the short targets */
 
 #ifdef USE_TORCH
  if (pp->gpu)
@@ -1244,6 +1258,7 @@ static long int genomeParseBinary (const PP *pp, BB *bbG)
    */
   
   bbG->length = 0 ;
+  bbG->lastBigSeq = 0 ;
   iMax = dictMax (dict) ;
   bbG->nSeqs = iMax ; 
   bbG->dnas = arrayHandleCreate (iMax + 1, Array, bbG->h) ;
@@ -1270,12 +1285,17 @@ static long int genomeParseBinary (const PP *pp, BB *bbG)
       bbG->length += dna->max ;
       const char *cp = dictName (bbG->dict, ii) ;
       if (cp && *cp == 'G') bbG->genomeLength += dna->max ;
+      if (cp && ISSHORTCLASS (*cp) && ! bbG->lastBigSeq)
+	bbG->lastBigSeq = ii ; /* the short targets come last, see saTargetIndexCreateDo */
       arrayLock (dnaR) ; /* protect dnaR->base */
 
       free (dnaR->base) ;
       dnaR->base = bigArrp(bbG->globalDnaR, x1, char) ; 
       dnaR->max = dnaR->dim = x2 - x1 ;
     }
+
+  if (! bbG->lastBigSeq)
+    bbG->lastBigSeq = iMax + 1 ;
 
   /*  Get thread CPU time at end */
   t2 = clock () ;

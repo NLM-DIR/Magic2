@@ -432,12 +432,10 @@ static long int  matchSeeds (const PP *pp, const BB *bbG, BB *bb)
       nSm += matchSeedsDo (pp, bbG, bb, cwsG, cwsR) ;
       bigArrayDestroy (bb->cwsN[kk]) ; bb->cwsN[kk] = 0 ; /* the read seeds are no longer needed */
     }
-  if (bb->cwsSmallGenes)
-    {
-      BigArray cwsG =bbG->cwsSmallGenes ;
-      BigArray cwsR =bb->cwsSmallGenes ;
-      nSm += matchSeedsDo (pp, bbG, bb, cwsG, cwsR) ;
-      bigArrayDestroy (bb->cwsSmallGenes) ; bb->cwsSmallGenes = 0 ; /* the read seeds are no longer needed */
+  if (bb->cwsShort && bbG->cwsShort)
+    {  /* short-read library, additional search on the short targets */
+      nSm += matchSeedsDo (pp, bbG, bb, bbG->cwsShort, bb->cwsShort) ;
+      bigArrayDestroy (bb->cwsShort) ; bb->cwsShort = 0 ; /* the read seeds are no longer needed */
     }
   return nSm ;
 }  /* matchSeeds */
@@ -451,11 +449,9 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
   BigArray hits = 0 ;
   BigArray intronHits = 0 ;
   long int nn = 0, k = 0, kk = 0 ;
-  int targetMax = (dictMax (pp->bbG.dict) << 2) | 0x1 ;  /* we need | 0x1   2026_12_01 */
+  unsigned int targetMax = (dictMax (pp->bbG.dict) << CW_SHIFT) | CW_SHORT | CW_STRAND ;  /* include the bits of the last target */
   int chromA = 0, chromLength = 0 ;
   const long unsigned int mask26 = (1L << 26) - 1 ;
-  const int smallSeedLength = 9  ;
-  const int seedLength = pp->seedLength ;
   const int intronBonus = 1 ;
   int nTooManyRepeats = 0 ;
   int nBadTarget = 0 ;
@@ -481,6 +477,8 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 
       if (!smp->target || smp->target > targetMax)
 	{ nBadTarget++ ; continue ; }
+      const BOOL isShortSeed = smp->read & CW_SHORT ;  /* found in the index of the short targets */
+      const int seedLength = isShortSeed ? SHORTSEEDLENGTH : pp->seedLength ;
       if (smp->x1 + seedLength >= absoluteX1Max)
 	messcrash ("read coordinate x1=%d too large, the maximal length of a read is %d bases", (int)smp->x1, absoluteX1Max) ;
       /* success, non intron case */
@@ -492,7 +490,14 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 	  
 	  if (1 && nTargetRepeats > maxTargetRepeats)
 	    {  nTooManyRepeats++ ; continue ; }
-	  /* report at mostOA absoluteMax (i.e. 31) */
+	  /* The weight of a hit decreases with its number of repeats, see saAlignDo
+	   * The short seeds are taken at every position and carry less information
+	   * so they receive the minimal weight, otherwise the short targets would mask
+	   * a longer alignment on the genome
+	   */
+	  if (isShortSeed && nTargetRepeats < 5)
+	    nTargetRepeats = 5 ;
+	  /* report at most absoluteMax (i.e. 31) */
 	  if (nTargetRepeats >= absoluteMax)
 	    nTargetRepeats = absoluteMax - 1 ; 
 	  if (0 && useIntronSeeds) continue ;
@@ -518,7 +523,7 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 	      hit->chrom = smp->target | 0x1 ; /* set the strand bit */
 	      hit->a1 =
 		a1            /* position of the first base of the seed */
-		+ (((smp->target & 0x2) ? smallSeedLength : seedLength) - 1)  /* go the last base of the seed */
+		+ (seedLength - 1)  /* go the last base of the seed */
 		+ x1   /* locate the virtual position of base 0 of the read */
 		+ 1 ;  /* avoid zero */
 	      hit->x1 = x1 << 3 ;  /* reserve 3 bits for the intron seeds */
@@ -592,7 +597,7 @@ long int saGetPairHits (const PP *pp, BB *bb, long int kk0)
 	  else  /* plus strand on the read and minus strand  on the genome */
 	    {
 	      a1 = smp->a1 ;       /* first base of intron in the genome, in bio coordinates */
-	      x1 = smp->x1 + (((smp->target & 0x2) ? smallSeedLength : seedLength) - da1) - 1 ;  /* matching base on the read */
+	      x1 = smp->x1 + (seedLength - da1) - 1 ;  /* matching base on the read */
 	      
 	      intronHit = bigArrayp (intronHits, nIntronHits++, INTRONHIT) ;
 	      intronHit->chrom = ((smp->target >> CW_SHIFT) << 1) | 0x1 ; /* same coding as ALIGN->chrom, set the strand bit */
@@ -896,40 +901,9 @@ static void exportDoNoGz (const PP *pp, BB *bb)
 	  aceOutf (ao, "\t%d", mult) ; 
 	  aceOutf (ao, "\t%d", ap->rightClip - ap->leftClip) ;
 	  aceOutf (ao, "\t%d\t%d\t%d", ap->chainAli, x1, x2) ;
-	  BOOL isS = FALSE ;
-	  if (ap->targetClass == 's')
-	    {
-	      const char *cq, *cr, *cp =dictName (dictG, chrom >> 1) ;
-	      int k1 = 0,  k2 = 0, k3 = 0 ;
-	      cq = cp ; while (*cp != '|' && *cq) { k1++ ; cq++ ;}
-	      if (*cq == '|')
-		{
-		  cr = cq+1 ; while (*cr != '|' && *cr) { k2++ ; cr++ ; }
-		  if (*cq == '|')
-		    {
-		      char buf [k1 + k2 + strlen(cr) + 8] ;
-		      strcpy (buf, cp) ;
-		      if (pp->smallGenesTDict)
-			if (dictFind (pp->smallGenesTDict, buf+k1+1, &k3)) 
-			  keySet (rs->smallGenesTCounts, k3) += mult ;
-		      
-		      buf[k1] = buf[k1 + k2 + 1] = 0 ;
-		      aceOutf (ao, "\t%s\t%s\t%d\t%s"
-			       , buf + k1 + 1
-			       , buf + k1 + k2 + 2
-			       , ap->nChains
-			       , buf
-			       ) ;
-			isS = TRUE ;
-		    }
-		}
-	    }
-	  if (! isS)
-	    {
-	      aceOutf (ao, "\t%c\t-", ap->targetClass) ;
-	      aceOutf (ao, "\t%d", ap->nChains) ; /* ap->targetMultiplicity */
-	      aceOutf (ao, "\t%s", dictName (dictG, chrom >> 1)) ;
-	    }
+	  aceOutf (ao, "\t%c\t-", ap->targetClass) ;
+	  aceOutf (ao, "\t%d", ap->nChains) ; /* ap->targetMultiplicity */
+	  aceOutf (ao, "\t%s", dictName (dictG, chrom >> 1)) ;
 	  aceOutf (ao, "\t%d\t%d", a1, a2) ;
 	  aceOutf (ao, "\t%d\t%d", nN, nerr) ;
 	  aceOutf (ao, "\t%s", ap->errShort ? dictName (errDict, ap->errShort) : "-") ;
@@ -1284,8 +1258,8 @@ static void saCpuSortJoinSort (const PP *pp, BB *bb)
   for (int k = 0 ; k < NN ; k++)
     if (bb->cwsN[k])
       bb->gpu += saSort (bb->cwsN[k], 1) ; /* cwOrder */
-  if (bb->cwsSmallGenes)
-    bb->gpu += saSort (bb->cwsSmallGenes, 1) ; /* cwOrder */
+  if (bb->cwsShort)
+    bb->gpu += saSort (bb->cwsShort, 1) ; /* cwOrder */
   /* match the sorted read seeds to the sorted target seeds */
   if (bb->length)
     nn = matchSeeds (pp, &(pp->bbG), bb) ;
@@ -1311,7 +1285,7 @@ static void saSortJoinSort (const PP *pp, BB *bb)
 #endif   
 
 #ifdef USE_TORCH
-  if (! smsDone && pp->torch && bb->length > (0x1 << 1))  // << 21
+  if (! smsDone && pp->torch && ! bb->cwsShort && bb->length > (0x1 << 1))  // << 21, the short seeds are only matched on the CPU
     {
       /* Prepare per-read offset and length arrays for the GPU seed extractor */
       int ia, iaMax = arrayMax (bb->dnas) ;
@@ -1484,11 +1458,24 @@ static void wholeWork (const void *vp)
 		  , bb.nSeqs, nReads, nnReads, bb.length, bbG.length) ;
 	}
 
-      BOOL hasSmall = saCodeSequenceSeeds (pp, &bb, pp->iStep) ;
-      if (hasSmall && pp->bbG.cwsSmallGenes)
-	saCodeSmallGenesSeeds (pp, &bb) ;
+      if (bb.isPilot && pp->bbG.cwsShort)
+	saPilotSave (&bb) ;
+      if (saCodeSequenceSeeds (pp, &bb, pp->iStep))
+	saCodeShortSeeds (pp, &bb) ;
       saSortJoinSort (pp, &bb) ;
-      saAlignDo (pp, &bb) ;
+      saAlignDo (pp, &bb) ;  /* the pilot fixes the parameters of its run */
+      if (bb.pilot && bb.shortMode)
+	{ /* short-read library: code the pilot block again, now that we know the adaptors */
+	  saPilotRestore (&bb) ;
+	  if (saCodeSequenceSeeds (pp, &bb, pp->iStep))
+	    saCodeShortSeeds (pp, &bb) ;
+	  saSortJoinSort (pp, &bb) ;
+	  saAlignDo (pp, &bb) ;
+	}
+      if (pp->bbG.cwsShort)
+	saShortCount (pp, &bb) ;
+      if (bb.shortMode)
+	saUnalignedCollect (pp, &bb) ;
 
       t2 = clock () ;
       saCpuStatRegister ("5.WholeWork", pp->agent, bb.cpuStats, t1, t2, nn) ;
@@ -1572,6 +1559,7 @@ static void releaseGenomeIndex (PP *pp)
       if (pp->bbG.cwsU && pp->bbG.cwsU[k]) ac_free (pp->bbG.cwsU[k]) ; 
       if (pp->bbG.cwsP && pp->bbG.cwsP[k]) ac_free (pp->bbG.cwsP[k]) ; 
     }
+  ac_free (pp->bbG.cwsShort) ;
   ac_free (pp->bbG.cwsN) ; 
   ac_free (pp->bbG.cwsU) ;
   ac_free (pp->bbG.cwsP) ; 
@@ -2469,6 +2457,7 @@ int main (int argc, const char *argv[])
   p.minLength = -20 ;  /* use a negative default to differentiate from a user's values */
   p.minEntropy = -20 ;
   getCmdLineInt (&argc, argv, "--minReadLength", &(p.minLength)) ;
+  p.userMinLength = p.minLength ;
   getCmdLineInt (&argc, argv, "--minEntropy", &(p.minEntropy)) ;
 
   p.minAli = p.minAliPerCent = p.minScore = -1 ;
@@ -2682,8 +2671,15 @@ int main (int argc, const char *argv[])
       if (! p.bbG.cwsN[0] && ! p.bbG.gpu_idx)
 	messcrash ("matchSeeds received no target words") ;
       saGffBinaryParser (&p) ;
-      if (p.bbG.cwsSmallGenes)
-	p.smallGenesTDict = dictHandleCreate (1024, p.h) ;
+      for (int ii = 1 ; ii < arrayMax (p.bbG.dnas) ; ii++)
+	{ /* cumulated lengths of the long and short targets */
+	  Array dna = arr (p.bbG.dnas, ii, Array) ;
+	  if (ii < p.bbG.lastBigSeq)
+	    p.longLength += dna ? arrayMax (dna) : 0 ;
+	  else
+	    p.shortLength += dna ? arrayMax (dna) : 0 ;
+	}
+      saShortInit (&p) ;
       /* map the reads to the genome in parallel */
 
       /* first we register the topology of our workflow (pass == 0)
@@ -2701,9 +2697,8 @@ int main (int argc, const char *argv[])
 	  else
 	    channelAddSources (p.aeChan, 1) ;
 		  
-	  if ((! p.sam && ! p.bam && ! p.tabular && ! p.bbG.cwsSmallGenes)  || !i) 
+	  if ((! p.sam && ! p.bam && ! p.tabular) || !i) 
 	    { /* only 1 export agent in sam or tabular case, since there is a single file per run */
-	      /* also if small genes because we count in p.smallGenesTDict and smallGenesTCounts */
 	      if (pass)
 		wego_go (export, &p, PP) ;
 	      else
@@ -2723,7 +2718,7 @@ int main (int argc, const char *argv[])
   p.confirmedPolyAs  = arrayHandleCreate (1000, POLYA, p.h) ;
   p.confirmedIntrons  = arrayHandleCreate (1000, INTRON, p.h) ;
   p.doubleIntrons  = arrayHandleCreate (1000, DOUBLEINTRON, p.h) ;
-  int chromMax = dictMax (p.bbG.dict) + 1 ;
+  int chromMax = p.bbG.lastBigSeq ;  /* there is no wiggle for the short targets */
   int runMax = dictMax (p.runDict) + 2 ;
   p.wiggles = 0 ;
   p.wigglesL = 0 ;
@@ -2829,6 +2824,7 @@ int main (int argc, const char *argv[])
 	  runErrorsCumulate (bb.run, runErrors, bb.errors) ;
 
 	  if (p.wiggle) saWiggleCumulate (&p, &bb) ;
+	  saShortCumulate (&p, &bb) ;
 	}
 
       SLS sls ;
@@ -2892,6 +2888,7 @@ int main (int argc, const char *argv[])
 
 	      if (p.align)
 		reportRunErrors (&p, bb.run, p.runStats, runErrors) ;
+	      saShortExport (&p, bb.run) ;
 
 	      /* here we should export the wiggles of this run
 	       * and all large tables
@@ -2922,6 +2919,9 @@ int main (int argc, const char *argv[])
       ac_free (bb.h) ;
     }
   
+  for (int run = 1 ; run <= dictMax (p.runDict) ; run++)
+    saShortExport (&p, run) ; /* does nothing if this run is already exported */
+
   if (p.wiggle)
     saWiggleInit (&p, nAgents) ;
   if (1)

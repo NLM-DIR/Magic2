@@ -1695,18 +1695,17 @@ static Array alignAdjustExonChainImage (const PP *pp, BB *bb, KEYSET ks, Array b
   zp->a2 = jj ;
   arrayMax (dnaI) = jj ;
   vp-- ;
-  int k = arrayMax (dnaG) - vp->a2 ;
+  int k = arrayMax (dnaG) - vp->a2 ;  /* number of bases available after the last exon */
   if (k > 100) k = 100 ;
+  if (k < 0) k = 0 ;
   cp = arrayp (dnaI, jj+k, char) ; /* make room */
-  cp = arrp (dnaI, jj, char) ;
-
-  vp->a2 = vp->a2 >= arrayMax (dnaG) ? arrayMax (dnaG) -1 : vp->a2 ;
-  cq = arrp (dnaG, vp->a2 , char) ;
   if (k > 0)
     {
+      cp = arrp (dnaI, jj, char) ;
+      cq = arrp (dnaG, vp->a2 , char) ;
       memcpy (cp, cq, k) ;
-      arrayMax (dnaI) = jj + k ;
     }
+  arrayMax (dnaI) = jj + k ;  /* also if k == 0, otherwise the alignment would extend one base beyond the end of the target */
   cp = arrp (dnaShort, up->x1 - 1, char) ;
   cq = arrp (dnaI, 0,  char) ;
   for (k = 8 ; k >= 0 ; k--)
@@ -2549,7 +2548,12 @@ static void alignSelectBestDynamicPath (const PP *pp, BB *bb, Array aaa, Array a
       BOOL ok = TRUE ;
       int chainDx = wp->chainX2 - wp->chainX1 + 1 ;
       int readLn = arrayMax (arr(bb->dnas, wp->read, Array)) ;
-      if (chainDx < readLn && chainDx < minAli)
+      if (bb->shortMode)
+	{
+	  if (chainDx < bb->minAli[ISSHORTCLASS (*dictName (pp->bbG.dict, wp->chrom >> 1)) ? 1 : 0])
+	    ok = FALSE ;
+	}
+      else if (chainDx < readLn && chainDx < minAli)
 	ok = FALSE ;
       for (int ic = 1 ; ok && ic < chain ; ic++)
 	{
@@ -2680,8 +2684,6 @@ static void alignSelectBestDynamicPath (const PP *pp, BB *bb, Array aaa, Array a
 	      vp->score = vp->ali - errCost * vp->nErr ;
 	      if (vp->score < -10)
 		continue ;
-	      if (vp->targetClass == 's')
-		vp->score += 4 ;
 	      chainX2 = vp->x2 ;
 	      chainAli += vp->ali ;
 	      chainErr += vp->nErr ;
@@ -2697,9 +2699,12 @@ static void alignSelectBestDynamicPath (const PP *pp, BB *bb, Array aaa, Array a
 	  if (chainAli > dnaLn)
 	    chainAli = dnaLn ;
 
-	  /* filter */
-	  if (chainScore < pp->minScore ||
-	      (chainAli < dnaLn && chainAli < bb->runStat.p.minAli) ||
+	  /* filter, in a short-read library the limits depend on the length of the target and the bonus does not count */
+	  int isShort = ISSHORTCLASS (tc) ? 1 : 0 ;
+	  if ((! bb->shortMode && chainScore < pp->minScore) ||
+	      (! bb->shortMode && chainAli < dnaLn && chainAli < bb->runStat.p.minAli) ||
+	      (bb->shortMode && chainScore - pp->bonus[tc] * bb->errCost < bb->minScore[isShort]) ||
+	      (bb->shortMode && chainAli < bb->minAli[isShort]) ||
 	      chainErr > pp->errMax ||
 	      100 * chainAli < pp->minAliPerCent * dnaLn ||
 	      100 * chainErr > pp->errRateMax * chainAli ||
@@ -3438,7 +3443,7 @@ static void alignDoOneRead (const PP *pp, BB *bb
     {
       int read = hit->read ;
       int chrom = ((hit->chrom >> 2)<<1) | (hit->chrom & 0x1)  ;
-      BOOL isSmallGene = hit->chrom & 0x1 ;
+      BOOL isShortTarget = hit->chrom & CW_SHORT ;
       BOOL isDown = TRUE ;
       BOOL isDown2 = TRUE ;
       BOOL isIntron = ((hit->x1  >> NTARGETREPEATBITS )  & 0x7) ? TRUE : FALSE ;
@@ -3534,7 +3539,9 @@ static void alignDoOneRead (const PP *pp, BB *bb
 	{
 	  chromOld = 0 ;
 	  int a0 = a1, x0 = x1 ;
-	  int myMinAli = isSmallGene ? 9 : 22 ;
+	  int myMinAli = (isShortTarget || (hit->chrom & CW_STRAND)) ? 9 : 22 ; /* 9 on the minus strand of the long targets, as before 2026_12_31 */
+	  if (bb->shortMode && ! isShortTarget)
+	    myMinAli = bb->minAli[0] ;
 	  if (debug) fprintf (stderr, "Hit %ld\tr=%d\t%d\t%d\tc=%d\t%d\t%d\tbefore align\t%s\t%u lane=%d r=%s\n"
 				   , ii, read, x1, x2, chrom, a1, a2, dictName (pp->bbG.dict, chrom >> 1), hit->a1, bb->lane, dictName (bb->dict, read >> 1))  ;
 	  if (alignExtendHit (dna, dnaG1, dnaGR1, err, TRUE, chromLength, &a1, &a2, &x1, &x2, errCost, DA, errMax, myMinAli, maxJump))
@@ -3887,6 +3894,9 @@ void saAlignDo (const PP *pp, BB *bb)
   bb->isWorm = rp.isWorm ;
   bb->errCost = rp.errCost ;
   bb->runStat.p.minAli = rp.minAli[0] ;
+  bb->shortMode = rp.shortMode ;
+  for (int i = 0 ; i < 2 ; i++)
+    { bb->minAli[i] = rp.minAli[i] ; bb->minScore[i] = rp.minScore[i] ; }
   if (bb->isPilot)
     {
       s0 = (RunSTAT *) halloc (sizeof (RunSTAT), bb->h) ;
@@ -3981,7 +3991,9 @@ void saAlignDo (const PP *pp, BB *bb)
 		{
 		  BOOL isIntron = ((up->x1  >> NTARGETREPEATBITS )  & 0x7) ? TRUE : FALSE ;
 		  if (bb->isRna < 0 && isIntron) continue ;
-		  if (up->chrom != chrom || up->a1 > a1 + 1000000)
+		  /* up->a1 is unsigned, but it is negative if the read starts before the first base of the target */
+		  int da = (int) (up->a1 - (unsigned int) a1) ;
+		  if (up->chrom != chrom || da > 1000000 || da < -1000000)
 		    {
 		      a1 = up->a1 ;
 
@@ -4112,7 +4124,14 @@ void saAlignDo (const PP *pp, BB *bb)
 	    rq.adaptors = aa1 ;
 	}
       redo = (rq.errCost != rp.errCost || (rq.isRna < 0) != (rp.isRna < 0)) ? TRUE : FALSE ;
-      if (! redo || pass > 0)
+      if (saIsShortRun (pp, bb, &(rq.adaptors)))
+	{ /* release the other blocks, then wholeWork codes and aligns the pilot block again */
+	  saRunParShort (pp, &rq) ;
+	  saRunParPublish (bb, &rq) ;
+	  bb->shortMode = TRUE ;
+	  redo = FALSE ;
+	}
+      else if (! redo || pass > 0)
 	{
 	  if (pp->minAli > 0)
 	    rq.minAli[0] = pp->minAli ;
@@ -4130,12 +4149,14 @@ void saAlignDo (const PP *pp, BB *bb)
 	  if (rq.minAli[0] != rp.minAli[0] || memcmp (&(rq.adaptors), &(rp.adaptors), sizeof (ADAPTORS)))
 	    redo = TRUE ;
 	}
-      char tBuf[25] ;
-      fprintf (stderr, "PILOT %s run %s lane %d pass %d aligned bases %ld errors %ld intron supports %ld : isRna=%d errCost=%d minAli=%d%s\n"
+      char tBuf[25], bufS[64] ;
+      sprintf (bufS, ", short-read library, minAli=%d on the short targets", rq.minAli[1]) ;
+      fprintf (stderr, "PILOT %s run %s lane %d pass %d aligned bases %ld errors %ld intron supports %ld : isRna=%d errCost=%d minAli=%d%s%s\n"
 	       , timeBufShowNow (tBuf)
 	       , dictName (pp->runDict, bb->run), bb->lane, pass
 	       , baseAligned, nErr, iSupport 
 	       , rq.isRna, rq.errCost, rq.minAli[0]
+	       , rq.shortMode ? bufS : ""
 	       , redo ? " REDO" : ""
 	       ) ;
       rp = rq ;

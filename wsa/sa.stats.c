@@ -885,10 +885,15 @@ void saRunStatExport (const PP *pp, int run, GeneCounts gcs)
 		   , runNam
 		   , rp.minAli[0]
 		   ) ;
+	  if (rp.shortMode) /* short-read library, see saRunParShort */
+	    aceOutf (ao, "%s\tShort_read_library_minAli_on_short_targets\ti\t%d\n"
+		     , runNam
+		     , rp.minAli[1]
+		     ) ;
 	  
 	  aceOutf (ao, "%s\tminReadLength\ti\t%d\n"
 		   , runNam
-		   , pp->minLength
+		   , rp.shortMode ? rp.minLength : pp->minLength
 		   ) ;
 	  aceOutf (ao, "%s\tseedLength\ti\t%d\n"
 		   , runNam

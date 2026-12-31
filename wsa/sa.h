@@ -60,6 +60,8 @@
 #define SHORTTARGETMAX (0x1 << 23)  /* 8 Mb, max cumulated length of the short targets, fatal above */
 #define SHORTREADLENGTH 30          /* the short-read mode is set if more than SHORTREADPERCENT */
 #define SHORTREADPERCENT 30         /* percent of the clipped reads are shorter than SHORTREADLENGTH */
+#define SHORTREADMIN 12             /* shorter reads are adaptor dimers, they are never aligned */
+#define ISSHORTCLASS(_tc) ((_tc) >= 'a' && (_tc) <= 'z')  /* short targets are declared with a lower-case class */
 
 typedef struct nodeStruct { double x ; CHAN *cx, *cy, *cu, *cv, *done ; int k ; } NODE ;
 
@@ -105,6 +107,7 @@ typedef struct runParamStruct {  /* one per run, imposed by the user or fixed by
   int strand ;                   /* imposed by the user, 1: forward, -1: reverse, 2: unstranded, 0: not specified */
   BOOL shortMode ;
   int minAli[2], minScore[2] ;   /* 0: long targets, 1: short targets */
+  int minLength ;                /* only used in shortMode, minimal length of a clipped read */
 } RUNPAR ;
 
 
@@ -176,9 +179,6 @@ typedef struct runStatStruct {
   long int wiggleRCumul ; /* in million bases */
   Array insertLengthDistribution ;
   Array alignedLengthDistribution ;
-  KEYSET smallGenesTCounts ; /* to be removed */
-  KEYSET smallTypesCounts ;  /* to be removed */
-  Array shortCounts ;   /* double, reads per short target, ambiguous reads are shared */
   Array shortAligned ;  /* long int, reads aligned on the short targets, per read length */
   Array mirrorAligned ; /* long int, reads aligned on their mirrors, per read length */
   CST cst ;
@@ -224,13 +224,12 @@ typedef struct bStruct {
   BigArray msps ;        /* BigArray of seedmatches */
   BigArray hits ;        /* BigArray of read<->genome hits */
   BigArray *cwsN ;       /* BigArray of codeWords */
-  BigArray cwsSmallGenes ;       /* to be removed */
   BigArray cwsShort ;    /* BigArray of codeWords, SHORTSEEDLENGTH seeds of the short targets or of the reads */
   BigArray cwsMirror ;   /* BigArray of codeWords, SHORTSEEDLENGTH seeds of the mirrors of the short targets */
   BigArray *cwsU ;       /* BigArray of unique codeWords */
   BigArray *cwsP ;       /* BigArray of offsets of cwsU in cwsN */
   long unsigned nPairs ;
-  long unsigned int lastBigSeq ;  /* excludes smallGenes */
+  long unsigned int lastBigSeq ;  /* index of the first short target in dnas, all long targets are before, equals arrayMax (dnas) if there is no short target */
   long unsigned int nSeqs ;  /* number of sequences in bloc */
   long unsigned int length ; /* cumulated number of bases */
   long unsigned int nerr ;   /* cumulated number of errors */
@@ -264,7 +263,10 @@ typedef struct bStruct {
   BOOL isWorm ;       /* search the trans-spliced leaders */
   BOOL isRunRepeated ;
   BOOL lostReadNaming ;  /* identical reads are merged and renamed zz.<lane>.<number>#<multiplicity> */
-  BOOL shortMode ;
+  BOOL shortMode ;       /* short-read library, chosen by the pilot block, see saRunParShort */
+  int minAli[2], minScore[2] ;  /* only used in shortMode, 0: long targets, 1: short targets */
+  struct pilotStruct *pilot ;   /* the reads of the pilot block, before they are clipped, selected and merged */
+  long int nShortDropped ;      /* reads of the pilot block already dropped because they are shorter than minLength */
   int isRna ; /* 2: user defined RNA, -2: user defined DNA, 1: autodefined RNA, -1 autodefined DNA */
 
   Array confirmedPolyAs ;
@@ -272,6 +274,9 @@ typedef struct bStruct {
   Array confirmedIntrons ;
   Array doubleIntrons ;
   Array multiplicity ;
+  DICT *shortSets ;       /* sets of short targets matched by the reads, see saShortCount */
+  Array shortSetCounts ;  /* long int, number of reads matching each set */
+  Array unaligned ;       /* BigArray, UNALIGNEDPARTS parts, unaligned short reads, see saUnalignedCollect */
 
   int step, skips0, skips1, skips2, skips3, skips4, skipsFound, skipsNotFound ;
   long int genomeLength ;
@@ -310,7 +315,6 @@ typedef struct pStruct {
   const char *tFileName ;
   const char *tConfigFileName ;
   const char *tFileBinaryCwsName ;
-  const char *tFileBinaryCwsSmallGenesName ; /* to be removed */
   const char *tFileBinaryCwsShortName ;
   const char *tFileBinaryCwsMirrorName ;
   const char *tFileBinaryCwsUName ;
@@ -371,6 +375,10 @@ typedef struct pStruct {
   Array scratchesP ;
   Array scratchesNU ;
   Array unalignedScratches ; /* SCR, one per run, unaligned short reads */
+  Array shortSets ;          /* DICT*, one per run, see sa.small.c */
+  Array shortSetCounts ;     /* Array of long int, one per run */
+  Array shortTargetLengths ; /* int, the genome is released before the counts are exported */
+  KEYSET shortRunDone ;      /* the counts of this run are already exported */
   Array csts ;
   Array cdss ;
   Array utrs ;
@@ -381,7 +389,6 @@ typedef struct pStruct {
   Array confirmedIntrons ;
   Array doubleIntrons ;
   Array geneExons ;    /* GBX, cumulates the exons of all the annotation files while creating the index */
-  Array smallGenes ;  /* to be removed */
   Array longRnas ;    /* to be removed */
   long int nrIntronSupports[4] ;
   BOOL fasta, fastq, fastc, raw, solid, sra, sraCaching, sraDownload, split_pairs, interleaved ;
@@ -395,8 +402,6 @@ typedef struct pStruct {
   DICT *runDict ;
   DICT *targetClassDict ;
   DICT *geneDict ;
-  DICT *smallGenesDict ;  /* to be removed */
-  DICT *smallGenesTDict ; /* to be removed */
   DICT *longRnasDict ;    /* to be removed */
   DICT *mrnaDict ;
   DICT *wiggleFileDict ;
@@ -419,7 +424,7 @@ typedef struct pStruct {
   int errMax ;       /* (--align case) max number of errors in seed extension */
   int minScore, minAli, minAliPerCent ;
   int minLength, minEntropy ;
-  int minUnaligned ; /* --minUnaligned, default 100, min number of copies of the exported unaligned short reads */
+  int userMinLength ; /* --minReadLength, in short-read mode it may be shorter than the seeds */
   int errRateMax ;       /* (--align case) max number of errors in seed extension */
   int OVLN ;
   int jump5read1, jump5read2 ;
@@ -630,6 +635,7 @@ int saRunStrand (const PP *pp, int run) ;               /* 1: forward, -1: rever
 void saRunParInit (Array users) ;                 /* register the choices of the user, one RUNPAR per run */
 void saRunParWait (BB *bb, RUNPAR *rp) ;          /* the pilot block proceeds, the other blocks wait for its choices */
 void saRunParPublish (BB *bb, RUNPAR *rp) ;       /* called once by the pilot, releases the other blocks */
+void saRunParShort (const PP *pp, RUNPAR *rp) ;   /* called by the pilot of a short-read library, sets shortMode, errCost, minAli, minScore */
 BOOL saRunParGet (int run, RUNPAR *rp) ;          /* never waits, returns TRUE if the parameters are fixed */
 void saRunParDestroy (void) ;
 
@@ -672,7 +678,10 @@ void saDictMapWrite (DICT *dict, const char *fNam) ;
 /* sa.seeds.c */
 int saCodeIntronSeeds (PP *pp, BB *bbG) ;
 BOOL saCodeSequenceSeeds (const PP *pp, BB *bb, int step) ;
-void saCodeSmallGenesSeeds (const PP *pp, BB *bb) ;
+void saCodeShortSeeds (const PP *pp, BB *bb) ;
+BOOL saIsShortRun (const PP *pp, BB *bb, ADAPTORS *adaptors) ;
+void saPilotSave (BB *bb) ;
+void saPilotRestore (BB *bb) ;
   
 /* sa.sequenceParser.c */
 void saSequenceParse (const PP *pp, RC *rc) ;
@@ -690,6 +699,13 @@ void saScan (const PP *pp, BB *bb) ;
 int saParseSraDownload (PP *pp, const char *sraID) ;
 
   
+/* sa.small.c */
+void saShortCount (const PP *pp, BB *bb) ;        /* called by wholeWork */
+void saUnalignedCollect (const PP *pp, BB *bb) ;  /* called by wholeWork */
+void saShortInit (PP *pp) ;                       /* these functions are only called by the main thread */
+void saShortCumulate (PP *pp, BB *bb) ;
+void saShortExport (PP *pp, int run) ;
+
 /* sa.wiggle */
 void saWiggleInit (PP *pp, int nAgents) ;
 void saWiggleCumulate (const PP *pp, BB *bb) ;

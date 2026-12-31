@@ -334,47 +334,46 @@ int saCodeIntronSeeds (PP *pp, BB *bbG)
 } /* saCodeIntronSeeds */
 
 /**************************************************************/
-/* if we create N index, suppose N=16, we can mask log_4(NN), i.e. 2, letters
- * effectively indexing 18-mers in 32 bits words
- * using N index also accelerates sorting and searching
- * and consumes less memory for the sorting
+/* Additional index of very short seeds, SHORTSEEDLENGTH = 9, taken at every position, in a single table
+ *   isGenome : code the short targets, which come after the long targets in bbG->dnas
+ *   otherwise: code the reads of a short-read library
+ * The bit CW_SHORT is set in the target, in both indexes, and in the reads, only in this index
+ *   so in a SEEDMATCH smp, (smp->read & CW_SHORT) gives the length of the seed
  */
-
-void saCodeSmallGenesSeeds (const PP *pp, BB *bb)
+void saCodeShortSeeds (const PP *pp, BB *bb)
 {
-  BigArray cwsSG ;
-  CW *restrict cw  ;  
-  const unsigned char *restrict cp ;
   Array dnas = bb->dnas ;
-  int ia, iaMax = arrayMax (dnas), nSeeds = 0 ;
-  long int dMax = 0x1 << 24 ; /* 16 Mb */
-  const int seedLength = 9 ;
-  const int wLen = seedLength ;
-  const int nHidden = wLen > 16 ? wLen - 16 : 0 ;
-  const int nHidden2 = nHidden << 1 ;
+  int ia, ia0 = bb->isGenome ? bb->lastBigSeq : 0 ;
+  int iaMax = arrayMax (dnas), nSeeds = 0 ;
+  long int dMax = 0 ;
+  const int wLen = SHORTSEEDLENGTH ;
   const int shiftB = 64 - 2 * wLen ;
-  const unsigned long long mask32 = 0xffffffff ;
   const unsigned long long maskSeedLn = (1ULL << 2*wLen) - 1 ;
+  BigArray cws ;
 
-  cwsSG = bigArrayHandleCreate (dMax, CW, bb->h) ;
-
-  for (ia = bb->isGenome ? bb->lastBigSeq : 0 ; ia < iaMax ; ia++)
+  for (ia = ia0 ; ia < iaMax ; ia++)
     {
       Array dna = arr (dnas, ia, Array) ;
-      if (! dna)
-        continue ;
+      dMax += dna ? arrayMax (dna) : 0 ;
+    }
+  cws = bb->cwsShort = bigArrayHandleCreate (dMax + 1, CW, bb->h) ;
+
+  for (ia = ia0 ; ia < iaMax ; ia++)
+    {
+      Array dna = arr (dnas, ia, Array) ;
       int ii, jj, p = 0 ;
-      int iMax = arrayMax (dna) ;
+      int iMax = dna ? arrayMax (dna) : 0 ;
       unsigned long long w = 0, wr = 0 ;
 
-      cp = arrp (dna, 0, unsigned char) ;
+      if (iMax < wLen)
+        continue ;
+      const unsigned char *restrict cp = arrp (dna, 0, unsigned char) ;
 
       for (ii = 0, jj = -wLen + 1 ; ii < iMax ; ii++, jj++, cp++)
         {
           w <<= 2 ; wr >>= 2 ;
           p++ ;
 
-          __builtin_prefetch(cp + 64, 0, 1) ;
           unsigned int base = (*cp & 0x0F) ;
 
           w  |= w_table[base] ;
@@ -387,21 +386,16 @@ void saCodeSmallGenesSeeds (const PP *pp, BB *bb)
           unsigned long long x  =  w & maskSeedLn ;
           unsigned long long xr = (wr >> shiftB) & maskSeedLn ;
           BOOL minus = (x > xr) ;
-          unsigned long long z  = minus ? xr : x ;
 
           /* skip homopolymers and homodimers */
-          if (
-              (((w >> 2) << 2) == (w << 2)) ||
-              (((w >> 4) << 4) == (w << 4))
-             )
+          if ((x >> 2) == (x & (maskSeedLn >> 2)) ||
+              (x >> 4) == (x & (maskSeedLn >> 4))
+	      )
             continue ;
 
-          z >>= nHidden2 ;
-          z &= mask32 ;
-
-          cw = bigArrayp (cwsSG, bigArrayMax(cwsSG), CW) ;
-          cw->nam    = (ia << 2) | (minus ? 0x3 : 0x2) ;   /* set last bit == strand */
-	  cw->seed   = z ;                                 /* set bit 0x2 == small gene */
+          CW *cw = bigArrayp (cws, bigArrayMax(cws), CW) ;
+          cw->nam    = (ia << CW_SHIFT) | CW_SHORT | (minus ? CW_STRAND : 0) ;
+	  cw->seed   = minus ? xr : x ;
           cw->pos    = jj + 1 ;   /* bio coordinates of first base of seed */
           cw->intron = 0 ;
           nSeeds++ ;
@@ -409,20 +403,83 @@ void saCodeSmallGenesSeeds (const PP *pp, BB *bb)
     }
 
   if (pp->debug)
-    fprintf (stderr, "Agent %d lane %d allocated %d smallGenesSeeds\n", bb->readerAgent, bb->lane, nSeeds) ;
-
-  bb->cwsSmallGenes = cwsSG ;
+    fprintf (stderr, "Agent %d lane %d allocated %d short seeds\n", bb->readerAgent, bb->lane, nSeeds) ;
 
   return ;
-}  /* saCodeSmallGenesSeeds */
+}  /* saCodeShortSeeds */
+
+/**************************************************************/
+/* The pilot block is coded and aligned before we know the adaptors and the nature of the run
+ * If it is a short-read library, the pilot block must be coded again
+ * But when a block is coded, its reads are clipped, the reads which are too short are dropped, and the identical reads are merged
+ * To be able to restore the original reads
+ *   saPilotSave registers their lengths, before the block is coded
+ *   saReadClipRight registers the bases overwritten when a read is clipped
+ */
+typedef struct pilotCutStruct { unsigned char *cp, cc ; } PILOTCUT ;
+typedef struct pilotStruct {
+  DICT *dict ;
+  Array dnas ;          /* Array, a copy of the list of reads, but not of the reads themselves */
+  Array lengths ;       /* int */
+  Array cuts ;          /* PILOTCUT */
+  Array multiplicity ;
+  RunSTAT runStat ;
+} PILOT ;
+
+void saPilotSave (BB *bb)
+{
+  PILOT *pl = bb->pilot = halloc (sizeof (PILOT), bb->h) ;
+  int iaMax = arrayMax (bb->dnas) ;
+  
+  pl->dict = bb->dict ;
+  pl->runStat = bb->runStat ;
+  pl->multiplicity = bb->multiplicity ;
+  pl->dnas = arrayHandleCopy (bb->dnas, bb->h) ;
+  pl->cuts = arrayHandleCreate (iaMax, PILOTCUT, bb->h) ;
+  pl->lengths = arrayHandleCreate (iaMax, int, bb->h) ;
+  for (int ia = iaMax - 1 ; ia >= 0 ; ia--)
+    {
+      Array dna = arr (bb->dnas, ia, Array) ;
+      array (pl->lengths, ia, int) = dna ? arrayMax (dna) : 0 ;
+    }
+} /* saPilotSave */
+
+void saPilotRestore (BB *bb)
+{
+  PILOT *pl = bb->pilot ;
+  int iaMax = arrayMax (pl->dnas) ;
+
+  for (int i = arrayMax (pl->cuts) - 1 ; i >= 0 ; i--) /* last cut first */
+    {
+      PILOTCUT *pc = arrp (pl->cuts, i, PILOTCUT) ;
+      *(pc->cp) = pc->cc ;
+    }
+  for (int ia = 0 ; ia < iaMax ; ia++)
+    {
+      Array dna = arr (pl->dnas, ia, Array) ;
+      if (dna)
+	arrayMax (dna) = arr (pl->lengths, ia, int) ;
+    }
+  bb->dnas = pl->dnas ;
+  bb->dict = pl->dict ;
+  bb->multiplicity = pl->multiplicity ;
+  bb->runStat = pl->runStat ;
+  bb->lostReadNaming = FALSE ;
+  bb->nAli = bb->aliDx = bb->aliDa = 0 ;
+  if (bb->errors)
+    bb->errors = arrayReCreate (bb->errors, 256, int) ;
+  if (bb->runStat.insertLengthDistribution)
+    bb->runStat.insertLengthDistribution = arrayHandleCreate (1024, long int, bb->h) ;
+  bb->pilot = 0 ;
+} /* saPilotRestore */
 
 /**************************************************************/
 
-static BOOL saReadClipRight (BB *bb, int read, Array dna, unsigned char adaptor[32], int mult)
+/* Search the exit adaptor, returns the position of its first base in the read, in bio coordinates, or 0 if not found */
+static int saReadFindAdaptor (Array dna, unsigned char adaptor[32])
 {
   int xv, xv2 ;
   unsigned char *dna3 = (unsigned char *)strnew (arrp (dna, 0, char), 0) ;
-  BOOL clipped = FALSE ;
   
   int n = arrayMax (dna) ;
   int n0 = ustrlen (adaptor) ;
@@ -461,7 +518,19 @@ static BOOL saReadClipRight (BB *bb, int read, Array dna, unsigned char adaptor[
       while ((xv2 = dnaPickMatch (dna3 + xv, n - xv, adaptor, 0, 0)))
 	xv += xv2 ;
     }
-  if (xv && n - xv >= 8)
+  ac_free (dna3) ;
+
+  return (xv && n - xv >= 8) ? xv : 0 ;
+} /* saReadFindAdaptor */
+
+/**************************************************************/
+
+static BOOL saReadClipRight (BB *bb, int read, Array dna, unsigned char adaptor[32], int mult)
+{
+  BOOL clipped = FALSE ;
+  int xv = saReadFindAdaptor (dna, adaptor) ;
+
+  if (xv)
     {
       /*
 	sx->exitAdaptorSeqFound++ ;
@@ -519,10 +588,14 @@ static BOOL saReadClipRight (BB *bb, int read, Array dna, unsigned char adaptor[
 	  }
 
       cp = arrp (dna, xv-1, unsigned char) ;
+      if (bb->pilot) /* see saPilotRestore */
+	{
+	  PILOTCUT *pc = arrayp (bb->pilot->cuts, arrayMax (bb->pilot->cuts), PILOTCUT) ;
+	  pc->cp = cp ; pc->cc = *cp ;
+	}
       *cp = 0 ; arrayMax (dna) = xv-1 ;
     }
 
-  ac_free (dna3) ;
   return clipped ;
 } /* saReadClipRight */
 
@@ -538,10 +611,49 @@ static BOOL saReadClipRight (BB *bb, int read, Array dna, unsigned char adaptor[
 } /* saReadClip */
 
 /**************************************************************/
-/* returns hasSmallReads */
+/* Called once by the pilot block, when the adaptors are known
+ * In a short-read library, over SHORTREADPERCENT of the clipped reads are shorter than SHORTREADLENGTH
+ */
+BOOL saIsShortRun (const PP *pp, BB *bb, ADAPTORS *adaptors)
+{
+  long int nn = bb->nShortDropped, nShort = nn ;  
+  int iaMax = arrayMax (bb->dnas) ;
+
+  if (! pp->bbG.cwsShort)  /* there is no short target in this index */
+    return FALSE ;
+  
+  for (int ia = 1 ; ia < iaMax ; ia++)
+    {
+      Array dna = arr (bb->dnas, ia, Array) ;
+      int iMax = dna ? arrayMax (dna) : 0 ;
+
+      if (! iMax)
+	continue ;
+      int mult = bb->multiplicity && ia < arrayMax (bb->multiplicity) ? arr (bb->multiplicity, ia, int) : 1 ;
+      unsigned char *adaptor = (ia & 0x1) ? adaptors->a2R : adaptors->a1R ;
+      int xv = adaptor[0] ? saReadFindAdaptor (dna, adaptor) : 0 ;
+      if (xv)
+	iMax = xv - 1 ;
+      if (iMax >= SHORTREADMIN)
+	{
+	  nn += mult ;
+	  if (iMax < SHORTREADLENGTH)
+	    nShort += mult ;
+	}
+    }
+  return 100 * nShort > SHORTREADPERCENT * nn ? TRUE : FALSE ;
+} /* saIsShortRun */
+
+/**************************************************************/
+/* if we create N index, suppose N=16, we can mask log_4(NN), i.e. 2, letters
+ * effectively indexing 18-mers in 32 bits words
+ * using N index also accelerates sorting and searching
+ * and consumes less memory for the sorting
+ *
+ * returns TRUE if the block belongs to a short-read library, then the reads must also be coded by saCodeShortSeeds
+ */
 BOOL saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
 {
-  int nReads = 0, nSmallReads = 0 ;
   int NN = pp->nIndex ;
   BigArray cwsN[NN] ;
   CW *restrict cw  ;  
@@ -589,6 +701,9 @@ BOOL saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
       bb->isRna = rp.isRna ;
       bb->errCost = rp.errCost ;
       bb->runStat.p.minAli = rp.minAli[0] > 0 ? rp.minAli[0] : pp->seedLength ;
+      bb->shortMode = rp.shortMode ;
+      if (bb->shortMode)
+	minLength = rp.minLength ;
     }
   
   bb->step = step ;
@@ -670,12 +785,10 @@ BOOL saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
 	  if (bb->lane > 1)
 	    array (bb->runStat.p.clippedLengthDistribution, iMax, long int) += mult ;
 	  
-	  if (iMax < 28)
-	    nSmallReads += mult ;
-	  nReads += mult ;
-	  
 	  if (iMax < minLength) 
 	    {
+	      if (iMax >= SHORTREADMIN)
+		bb->nShortDropped += mult ;
 	      bb->runStat.p.tooShort += mult ;
 	      bb->runStat.p.tooShortBases += iMax * mult ;
 	      arrayMax (dna) = 0 ;
@@ -882,7 +995,7 @@ BOOL saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
 
 	      cw = bigArrayp (cwsN[k], bigArrayMax(cwsN[k]), CW) ;
 	      /* store the sign in the name, semantically implying that we treat the 2 strands as independent chromosomes */
-	      cw->nam = (ia << 2) | (minus ? 0x1 : 0) ;
+	      cw->nam = (ia << CW_SHIFT) | (minus ? CW_STRAND : 0) | (bb->isGenome && ia >= bb->lastBigSeq ? CW_SHORT : 0) ;
 	      cw->seed = word ;
 	      cw->pos = jj - dx + 1 ;  /* bio coordinates of the first base of the seed */
 	      cw->intron = 0 ;
@@ -908,6 +1021,6 @@ BOOL saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
       messAllocMaxStatus (&mx) ;
       fprintf (stderr, "=== CodeWordDo finally allocated %d Mb, max %d Mb\n", mem, mx) ;
     }
-  return 5 * nSmallReads > nReads ? TRUE : FALSE ;
+  return bb->shortMode ;
 }  /* saCodeSequenceSeeds */
 

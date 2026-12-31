@@ -54,7 +54,7 @@ static int wiggleCreate (const PP *pp, BB *bb)
   int nsw = 0 ;
   int chrom = 0 ;
   BigArray wig = 0, wigL = 0, wigR = 0, wigP = 0, wigNU = 0 ;
-  int chromMax = dictMax (pp->bbG.dict) + 1 ;
+  int chromMax = pp->bbG.lastBigSeq ;  /* there is no wiggle for the short targets */
   Array wiggles = bb->wiggles = arrayHandleCreate (2 * chromMax, BigArray, bb->h) ;
   Array wigglesL = bb->wigglesL = arrayHandleCreate (2 * chromMax, BigArray, bb->h) ;
   Array wigglesR = bb->wigglesR = arrayHandleCreate (2 * chromMax, BigArray, bb->h) ;
@@ -205,7 +205,7 @@ void saWiggleCumulate (const PP *pp, BB *bb)
   Array ppWiggles = 0 ;
   Array ppScratches = 0 ;
   Array bbWiggles = 0 ;
-  int chromMax = dictMax (pp->bbG.dict) + 1 ;
+  int chromMax = pp->bbG.lastBigSeq ;  /* there is no wiggle for the short targets */
   int iwMax = wiggleCreate (pp, bb) ; /* max number of bb->wiggles */
   BOOL useScratch = pp->useScratch ;
 
@@ -356,7 +356,7 @@ static void wiggleExportOne (const PP *pp, int nw, int type, WIG *wigp, BigArray
   Array wiggles = 0 ;
   Array scratches = 0 ;
   BigArray wsegs = 0 ;
-  int chromMax = dictMax (pp->bbG.dict) + 1 ;
+  int chromMax = pp->bbG.lastBigSeq ;  /* there is no wiggle for the short targets */
   int run = nw / (2 * chromMax) ;
   int chrom = (nw % (2 * chromMax)) ;
   char flip = saRunStrand (pp, run) < 0 ? 0x1 : 0x0 ;  /* same rule as for the introns */
@@ -493,7 +493,7 @@ static void wiggleExportPair (const PP *pp, int nw, int type)
       WIG waF = 0, waR = 0 ;
       AC_HANDLE hPair = ac_new_handle () ;
 
-      int chromMax = dictMax (pp->bbG.dict) + 1 ;
+      int chromMax = pp->bbG.lastBigSeq ;  /* there is no wiggle for the short targets */
       int run = nw / (2 * chromMax) ;
       int chrom = (nw % (2 * chromMax)) ;
       BigArray geneB = pp->geneBoxes ? array (pp->geneBoxes, chrom >> 1, BigArray) : 0 ;
@@ -715,7 +715,7 @@ static GeneCounts wiggleExportGeneCounts (const PP *pp)
   AC_HANDLE h = ac_new_handle () ;
   int nw ;
   int wMax = pp->wiggles ? arrayMax (pp->wiggles) : arrayMax (pp->scratches) ;
-  int chromMax = dictMax (pp->bbG.dict) + 1 ;
+  int chromMax = pp->bbG.lastBigSeq ;  /* there is no wiggle for the short targets */
   BigArray allGeneC ;
   long int igc = 0, jgc, igcMax = 0, nnn = 0 ;
   GC *gc, *gc2 ; 
@@ -800,7 +800,7 @@ static void wiggleExportWiggleStats (PP *pp)
 {
   AC_HANDLE h = ac_new_handle () ;
   int wMax =  pp->wiggles ? arrayMax (pp->wiggles) : arrayMax (pp->scratches) ;
-  int chromMax = dictMax (pp->bbG.dict) + 1 ;
+  int chromMax = pp->bbG.lastBigSeq ;  /* there is no wiggle for the short targets */
   long int nnn = 0 ;
   ACEOUT ao = aceOutCreate (pp->outFileName, "wiggleCumuls.tsf", pp->gzo, h) ;
   aceOutDate (ao, "##", "wiggleCumuls in Million Bases") ;
