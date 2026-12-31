@@ -689,8 +689,6 @@ void saParse (const PP *pp, RC *rc) ;
 void saScan (const PP *pp, BB *bb) ;
 int saParseSraDownload (PP *pp, const char *sraID) ;
 
-/* sa.compressedSequenceParser.c */
-void saCompressedSequenceParser (const PP *pp, RC *rc) ;
   
 /* sa.wiggle */
 void saWiggleInit (PP *pp, int nAgents) ;
