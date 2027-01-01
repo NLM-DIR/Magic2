@@ -14,7 +14,7 @@
 /* #define ARRAY_CHECK */
 
 #include "sa.h"
-#define MINNEWEXON 8  /* minimal number of new bases on each side of a novel intron */
+#define MINNEWEXON 8  /* minimal entropy of the new bases on each side of a novel intron, i.e. at least 11 bases */
 #define MAXJUMP 3
 #define MAXJUMP2 8
 
@@ -478,6 +478,62 @@ static BOOL alignExtendHit (Array dna, Array dnaG, Array dnaGR, Array err
 /**************************************************************/
 /**************************************************************/
 
+/* Is the unaligned end of a read, n bases starting at cp, a polyA (step = 1, base = A_), or a polyT on its left side (step = -1, base = T_)
+ *   At least 7 A and 90% A in the first 30 bases, then at most 9 other bases
+ *   or 90% A in the first 40 bases, then the tail may have any length, and may be followed by an adaptor
+ */
+static BOOL alignIsPolyA (const char *cp, int n, int step, char base)
+{
+  int nA = 0 ;
+  int n1 = (n >= 40 ? 40 : (n > 30 ? 30 : n)) ;
+  
+  for (int i = 0 ; i < n1 ; i++, cp += step)
+    if (*cp == base)
+      nA++ ;
+  return nA >= 7 && 10 * nA >= 9 * n1 ? TRUE : FALSE ;
+} /* alignIsPolyA */
+
+/**************************************************************/
+
+/* Recognize the trans-spliced leader in the dx unaligned bases, at the left end of the alignment, which starts at base x
+ *    or, isRight, at the right end, which finishes at base x, then the read is antisense and we search the complement of the SL
+ *   The end of the SL may match the genome, it always finishes by AG as the acceptor of the intron, so try to clip up to 5 aligned bases
+ *   At least 7 bases and 90% identity. The 12 SLs are very similar, so the first acceptable SL is often wrong: select the best one
+ *      if the visible part of the SL is too short to distinguish them, the smallest number prevails
+ * return the SL number, i.e. 1 for SL1, or 0 if not found. SL0 is reserved for the accumulation of 5' ends without a recognized SL
+ * *dip: number of aligned bases to clip
+ */
+static int alignFindSL (const PP *pp, Array dna, int x, int dx, BOOL isRight, int *dip)
+{
+  int bestSl = 0, bestScore = 0 ;
+  int ln = arrayMax (dna) ;
+  
+  for (int iSl = 0 ; iSl < arrayMax (pp->SLs) ; iSl++)
+    {
+      const char *sl = array (pp->SLs, iSl, char *) ;
+      int slMax = strlen (sl) ;
+      for (int di = 0 ; di < 6 ; di++)
+	{
+	  int i, n = 0, score ;
+	  int k = isRight ? x - di : x - 2 + di ;  /* first base to compare, zero based */
+	  if (k < 0 || k >= ln)
+	    continue ;
+	  const char *cp = arrp (dna, k, char) ;
+	  for (i = 0 ; i < dx + di && i < slMax ; i++)
+	    {  /* start from the last base of the SL */
+	      char cc = isRight ? complementBase (cp[i]) : cp[-i] ;
+	      n += (cc == sl[slMax - i - 1] ? 1 : 0) ;
+	    }
+	  score = n - 4 * (i - n) ;
+	  if (n > 6 && 10 * n >= 9 * i && score > bestScore)
+	    { bestScore = score ; bestSl = iSl + 1 ; *dip = di ; }
+	}
+    }
+  return bestSl ;
+} /* alignFindSL */
+
+/**************************************************************/
+
 static int alignFormatLeftOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna, Array dnaG, Array dnaGR, ADAPTORS *adaptors, int ii0, int mult)
 {
   int x1 = up->x1 ;
@@ -489,7 +545,6 @@ static int alignFormatLeftOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna, 
       
   int dx = x1 - 1 ;
   int Dx = dx ;
-  int nT = 0 ;
   if (dx > 30) { dx = 30 ; }
 
   if (ii0 == 0 || up[-1].read != up[0].read)
@@ -503,14 +558,7 @@ static int alignFormatLeftOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna, 
   char *cp = arrp (dna, x1 - 2, char) ; /* last unaligned base */
   for (int i = 0 ; i < dx ; i++, cp--)
     {
-      int cc = complementBase(*cp) ;
-      buf[i] = cc ;
-      switch (cc)
-	{
-	case A_:
-	  nT++ ;
-	  break ;
-	}
+      buf[i] = complementBase(*cp) ;
     }
   
   if (isFirst && dx > 4)
@@ -542,11 +590,13 @@ static int alignFormatLeftOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna, 
 	  /* search for a polyT */
 	  
 	  /* may be we should look for the adaptor before Dx - dx */
-	  if (bb->isRna >= 0 && nT >= 7 && 10 * nT >= 9 * dx && Dx < dx + 10)
+	  if (bb->isRna >= 0 && alignIsPolyA (arrp (dna, x1 - 2, char), Dx, -1, T_))
 	    {
 	      POLYA *zp = arrayp (bb->confirmedPolyAs, arrayMax (bb->confirmedPolyAs), POLYA) ;
 	      zp->chrom = up->chrom ^ 0x1 ;
-	      zp->a1 = up->a1 - (up->chrom & 0x1 ? -1 : 1) ;
+	      zp->a1 = up->a1 ;           /* polyA_after_base: last base of the RNA before the polyA, here the first aligned base */
+	      if (up->chrom & 0x1)        /* at this stage a1, a2 are not yet converted to the plus strand */
+		zp->a1 = arrayMax (dnaG) - zp->a1 + 1 ;
 	      zp->run = bb->run ;
 	      zp->n = mult ;
 	      doUpper = TRUE ;
@@ -586,60 +636,36 @@ static int alignFormatLeftOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna, 
 	    }
 
 	  /* try to recognize the SLs */
-	  if (bb->isRna >= 0 && bb->isWorm && pp->SLs)
+	  int di = 0 ;
+	  int nSL = (bb->isRna >= 0 && bb->isWorm && pp->SLs) ? alignFindSL (pp, dna, x1, Dx, FALSE, &di) : 0 ;
+	  if (nSL)
 	    {
-	      int iSlMax = arrayMax (pp->SLs) ;
-	      for (int iSl = 0 ; iSl < iSlMax ; iSl++)
-		{	      
-		  const char *sl = array (pp->SLs, iSl, char *) ;
-		  int iMax = strlen (sl) ;
-		  for (int di = 0 ; di < 6 ; di++)
-		    {
-		      int i, n = 0 ;
-		      if (iMax > 30) iMax = 30 ;
-		      if (x1 - di < 0 || x1 - di >= arrayMax (dna)) continue ;
-		      cp = arrp (dna, x1 - 2 + di, char) ; /* x1 - 2 =  first unaligned base */
-		      for (i = 0 ; i < dx + di && i < 30 && i < iMax ; i++)
-			n +=  (cp[-i] == sl[iMax - i - 1] ? 1 : 0) ;
-		      if (n > 6 && 10 * n >= 9 * i)
-			{
-#ifdef JUNK			  
-			  /* check that the prefix including an extra donor 'gt' 
-			   * is not present in the genome
-			   */
-			  int kkk = ccp ? strlen ((const char*)ccp) : 0 ;
-			  BOOL inGenome = FALSE ;
-			  if (kkk < OVLN)
-			    {
-			      sprintf ((char *)buf2, "%s%c%c", ccp, G_, T_ | C_) ;
-			      inGenome = dnaPickMatch (genome, genomeLn, buf2, 0, 0) ;
-			    }
-#endif
-			  doUpper = TRUE ;
-			  bb->runStat.nClippedSls[iSl] += mult ;
-			  leftClip = x1 - 1 + di ;
-			  if (up->read & 0x1) 
-			    bb->runStat.p.nClippedBase2 -= di * mult ; /* number of bases after clipping */
-			  else
-			    bb->runStat.p.nClippedBase1 -= di * mult ; /* number of bases after clipping */
-			  up->x1 += di ;
-			  up->a1 += (up->a1 < up->a2 ? di :- di) ;
-			  for (ALIGN *vp = up ; vp->read == up->read && vp->chain == up->chain ; vp++)
-			    {
-			      vp->score += slBonus - di ;
-			      vp->chainScore += slBonus - di ;
-			      vp->chainX1 += di ;
-			      vp->chainA1 += di ;
-			    }
-			  SLS *zp = arrayp (bb->confirmedSLs, arrayMax (bb->confirmedSLs), SLS) ;
-			  zp->chrom = up->chrom ;
-			  zp->a1 = up->a1 ;
-			  zp->run = (bb->run << 4) | (iSl & 0xf) ;
-			  zp->n = mult ;
-			  goto done ;
-			}
-		    }	
+	      doUpper = TRUE ;
+	      bb->runStat.nClippedSls[nSL] += mult ;
+	      leftClip = x1 - 1 + di ;
+	      if (up->read & 0x1) 
+		bb->runStat.p.nClippedBase2 -= leftClip * mult ; /* number of bases after clipping */
+	      else
+		bb->runStat.p.nClippedBase1 -= leftClip * mult ; /* number of bases after clipping */
+	      up->x1 += di ;
+	      up->a1 += di ;
+	      up->ali -= di ;
+	      for (ALIGN *vp = up ; vp->read == up->read && vp->chain == up->chain ; vp++)
+		{
+		  vp->score += slBonus - di ;
+		  vp->chainScore += slBonus - di ;
+		  vp->chainAli -= di ;
+		  vp->chainX1 += di ;
+		  vp->chainA1 += di ;
 		}
+	      SLS *zp = arrayp (bb->confirmedSLs, arrayMax (bb->confirmedSLs), SLS) ;
+	      zp->chrom = up->chrom ;
+	      zp->a1 = up->a1 ;           /* first base of the RNA after the SL */
+	      if (up->chrom & 0x1)        /* at this stage a1, a2 are not yet converted to the plus strand */
+		zp->a1 = arrayMax (dnaG) - zp->a1 + 1 ;
+	      zp->run = (bb->run << 4) | (nSL & 0xf) ;
+	      zp->n = mult ;
+	      goto done ;
 	    }
 	  
 	  /* try to recognize the known adaptor */
@@ -726,7 +752,7 @@ static int alignFormatRightOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna,
   
   if (x2 < ln)
     {
-      int cc, nA = 0 ;
+      int cc ;
       int dx = ln - x2 ;
       int Dx = dx ;
       char buf[32] ;
@@ -737,14 +763,7 @@ static int alignFormatRightOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna,
       
       for (int i = 0 ; i < dx ; i++, cp++)
 	{
-	  cc = *cp ;
-	  buf[i] = cc ;
-	  switch (cc)
-	    {
-	    case A_:
-	      nA++ ;
-	      break ;
-	    }
+	  buf[i] = *cp ;
 	}
       
       if (ii0 == iiMax - 1 || up[1].read != up[0].read)
@@ -788,26 +807,67 @@ static int alignFormatRightOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna,
 	  if (up->targetClass == 'G')
 	    {
 	      /* may be we should look for the adaptor before Dx - dx */
-	      if (bb->isRna >= 0 && nA >= 7 && 10 * nA >= 9 * dx && Dx < dx + 10)
+	      if (bb->isRna >= 0 && alignIsPolyA (arrp (dna, x2, char), Dx, 1, A_))
 		{
 		  POLYA *zp = arrayp (bb->confirmedPolyAs, arrayMax (bb->confirmedPolyAs), POLYA) ;
 		  zp->chrom = up->chrom ;
-		  zp->a1 = up->a2 + (up->chrom & 0x1 ? -1 : 1) ;
+		  zp->a1 = up->a2 ;       /* polyA_after_base: last aligned base, i.e. 106 if the polyA starts at 107 */
+		  if (up->chrom & 0x1)    /* at this stage a1, a2 are not yet converted to the plus strand */
+		    zp->a1 = arrayMax (dnaG) - zp->a1 + 1 ;
 		  zp->run = bb->run ;
 		  zp->n = mult ;
 		  doUpper = TRUE ;
 		  if (up->read & 0x1) 
-		    bb->runStat.p.nClippedBase2 -= nA * mult ; /* number of bases after clipping */
+		    bb->runStat.p.nClippedBase2 -= Dx * mult ; /* number of bases after clipping */
 		  else
-		    bb->runStat.p.nClippedBase1 -= nA * mult ; /* number of bases after clipping */
+		    bb->runStat.p.nClippedBase1 -= Dx * mult ; /* number of bases after clipping */
 		  bb->runStat.nClippedPolyA += mult ;
 		  rightClip = x2 ;
 		  goto done ; /* do not polute the search for the adaptor with the presence of a polyA */
 		}
 	    }
 	  
+	  /* try to recognize the SLs, the read is antisense, before the histogram, otherwise the SL could be mistaken for an adaptor */
+	  int di = 0 ;
+	  int nSL = (bb->isRna >= 0 && bb->isWorm && pp->SLs) ? alignFindSL (pp, dna, x2, Dx, TRUE, &di) : 0 ;
+	  if (nSL)
+	    {
+	      doUpper = TRUE ;
+	      bb->runStat.nClippedSls[nSL] += mult ;
+	      rightClip = x2 - di ;
+	      if (up->read & 0x1) 
+		bb->runStat.p.nClippedBase2 -= (ln - rightClip) * mult ; /* number of bases after clipping */
+	      else
+		bb->runStat.p.nClippedBase1 -= (ln - rightClip) * mult ; /* number of bases after clipping */
+	      up->x2 -= di ;
+	      up->a2 -= di ;
+	      up->ali -= di ;
+	      int jj = ii0 ;
+	      for (ALIGN *vp = up ; jj >= 0 && vp->read == up->read && vp->chain == up->chain ; jj--, vp--)
+		{
+		  vp->score += slBonus - di ;
+		  vp->chainScore += slBonus - di ;
+		  vp->chainAli -= di ;
+		  vp->chainX2 -= di ;
+		  vp->chainA2 -= di ;
+		}
+	      SLS *zp = arrayp (bb->confirmedSLs, arrayMax (bb->confirmedSLs), SLS) ;
+	      zp->chrom = up->chrom ^ 0x1 ; /* strand of the RNA */
+	      zp->a1 = up->a2 ;           /* first base of the RNA after the SL */
+	      if (up->chrom & 0x1)        /* at this stage a1, a2 are not yet converted to the plus strand */
+		zp->a1 = arrayMax (dnaG) - zp->a1 + 1 ;
+	      zp->run = (bb->run << 4) | (nSL & 0xf) ;
+	      zp->n = mult ;
+	      goto done ;
+	    }
+	  
+	  /* A read starts with its insert, so the alignment must be longer than the unaligned bases before it
+	   * Otherwise it may be a chance match: in a large genome, we often find a piece of the adaptor itself,
+	   * it matches in all the reads and the histogram of the overhangs would show a wrong adaptor
+	   */
+	  BOOL isInsert = up->chainX1 - 1 < up->chainAli ? TRUE : FALSE ;
 	  cp = arrp (dna, x2, char) ; /* first unaligned base */
-	  for (int i = 0 ; i < dx ; i++, cp++)
+	  for (int i = 0 ; isInsert && i < dx ; i++, cp++)
 	    {
 	      cc = *cp ;
 	      int ii = 150 * first + 5 * i ;
@@ -828,66 +888,6 @@ static int alignFormatRightOverhang (const PP *pp, BB *bb, ALIGN *up, Array dna,
 		default:
 		  overH[ii + 4]+= mult ;
 		  break ;
-		}
-	    }
-	  
-	  /* try to recognize the SLs */
-	  if (bb->isRna >= 0 && bb->isWorm && pp->SLs)
-	    {
-	      int iSlMax = arrayMax (pp->SLs) ;
-	      for (int iSl = 0 ; iSl < iSlMax ; iSl++)
-		{	      
-		  const char *sl = array (pp->SLs, iSl, char *) ;
-		  int iMax = strlen (sl) ;
-		  for (int di = 0 ; di < 6 ; di++)
-		    {
-		      ALIGN *vp  ;
-		      int i, n = 0 ;
-		      if (iMax > 30) iMax = 30 ;
-		      if (x2 - di < 0 || x2 - di >= arrayMax (dna)) continue ;		      
-		      cp = arrp (dna, x2 - di, char) ; /* x2 =  first unaligned base */
-		      for (i = 0 ; i < dx + di && i < iMax ; i++)
-			n +=  (cp[i] == sl[i] ? 1 : 0) ;
-		      if ((n >= 12 ) || (n > 6 && 10 * n >= 9 * i))
-			{
-#ifdef JUNK			  
-			  /* check that the prefix including an extra donor 'gt' 
-			   * is not present in the genome
-			   */
-			  int kkk = ccp ? ustrlen (ccp) : 0 ;
-			  BOOL inGenome = FALSE ;
-			  if (kkk < OVLN)
-			    {
-			      sprintf ((char *)buf2, "%s%c%c", ccp, G_, T_ | C_) ;
-			      inGenome = dnaPickMatch (genome, genomeLn, buf2, 0, 0) ;
-			    }
-#endif
-			  doUpper = TRUE ;
-			  bb->runStat.nClippedSls[iSl]+= mult ;
-			  rightClip = x2 + 1 - di ;
-			  if (up->read & 0x1) 
-			    bb->runStat.p.nClippedBase2 -= di * mult ; /* number of bases after clipping */
-			  else
-			    bb->runStat.p.nClippedBase1 -= di * mult ; /* number of bases after clipping */
-			  up->x2 -= di ;
-			  up->a2 -= (up->a1 < up->a2 ? di :- di) ;
-			  int jj = ii0 ;
-			  for (vp = up ; jj >= 0 && vp->read == up->read && vp->chain == up->chain ; jj--, vp--)
-			    {
-			      vp->score += slBonus - di ;
-			      vp->chainScore += slBonus - di ;
-			      vp->chainX2 -= di ;
-			      vp->chainA2 -= di ;
-			    }
-			  SLS *zp = arrayp (bb->confirmedSLs, arrayMax (bb->confirmedSLs), SLS) ;
-			  zp->chrom = up->chrom ;
-			  zp->a1 = up->a2 ;
-			  zp->run = (bb->run << 4) | (iSl & 0xf) ;
-			  zp->n = mult ;
-			  
-			  goto done ;
-			}
-		    }	
 		}
 	    }
 	}
@@ -2352,6 +2352,57 @@ static int findIntronMates (const PP *pp, BB *bb, Array aa, BigArray introns)
 } /* findIntronMates */
 
 /**************************************************************/
+/* Is the entropy of the bases [x1,x2] of the read below minEntropy
+ *   The entropy can only increase if the sequence is extended,
+ *   so for speed, in a long segment first try a few bases, they are usually sufficient
+ */
+static BOOL alignIsLowEntropy (Array dna, int x1, int x2, int minEntropy)
+{
+  int n = x2 - x1 + 1 ;
+  int n1 = 2 * minEntropy + 8 ;
+  const unsigned char *cp ;
+
+  if (minEntropy <= 0)
+    return FALSE ;
+  if (x1 < 1 || n <= minEntropy) /* at most one unit per pair of consecutive bases */
+    return TRUE ;
+  cp = arrp (dna, x1 - 1, unsigned char) ;
+  if (n > 2 * n1 && oligoEntropy (cp, n1, minEntropy) >= minEntropy)
+    return FALSE ;
+  return oligoEntropy (cp, n, minEntropy) < minEntropy ? TRUE : FALSE ;
+} /* alignIsLowEntropy */
+
+/**************************************************************/
+/* Minimal aligned length and minimal score, without the class bonus, of an alignment of a read of length ln on a long or short target
+ *   The short targets have their own limits, also in an ordinary library, otherwise the limits of the genome would reject the micro-RNAs
+ * The user can set --minAli, --minScore on the long targets, --shortMinAli on the short targets
+ * This is called for every chain: recognize the short targets by their number, do not look for their class in the dictionary
+ */
+static void alignLimits (const PP *pp, const BB *bb, int ln, int chrom, int *minAlip, int *minScorep)
+{
+  BOOL isShort = (chrom >> 1) >= (int) pp->bbG.lastBigSeq ? TRUE : FALSE ;
+  int minAli, minScore ;
+
+  if (isShort || bb->shortMode)
+    { /* the whole read is not privileged */
+      int m = saShortMinAli (pp, ln, isShort) ;
+      minAli = ! isShort && pp->minAli > 0 ? pp->minAli : m ;
+      minScore = ! isShort && pp->minScore > 0 ? pp->minScore : m ;
+    }
+  else
+    {
+      minAli = bb->runStat.p.minAli ;
+      minScore = bb->minScore[0] ;
+      if (minAli > ln)
+	minAli = ln ;     /* accept a read completely aligned */
+      if (pp->minScore <= 0 && minScore > ln - bb->errCost)
+	minScore = ln - bb->errCost ;  /* by default, accept one error in a short read which is completely aligned */
+    }
+  *minAlip = minAli ;
+  *minScorep = minScore ;
+} /* alignLimits */
+
+/**************************************************************/
 /* Dynamic programming of path score */
 
 static void alignSelectBestDynamicPath (const PP *pp, BB *bb, Array aaa, Array aa, Array dna, int chromA, Array dnaG, Array dnaGR, Array bestAp, int maxJump, int maxJump2, int nMask)
@@ -2366,7 +2417,6 @@ static void alignSelectBestDynamicPath (const PP *pp, BB *bb, Array aaa, Array a
   int bestI1 = 0 ;
   int chain = 0 ;
   int maxIntron = pp->maxIntron ;
-  int minAli = bb->runStat.p.minAli ;
   Array aaNew = 0 ;
   int errCost = bb->errCost ;
   int bigErrCost = 4 ; /* errCost ; */
@@ -2471,10 +2521,14 @@ static void alignSelectBestDynamicPath (const PP *pp, BB *bb, Array aaa, Array a
 	      int dx = vp->x2 - x1 + 1 > 0 ? vp->x2 - x1 + 1 : 0 ;
 	      int intron = (a1 - x1) - (vp->a2 - vp->x2) ;
 	      /* A chance match overlapping the end of an exon could gain a few bases via a false intron,
-	       * hence each side of an intron must bring at least MINNEWEXON new bases, unless this is a known intron
+	       * and the A-rich end of a transcript, or a polyA tail, has many matches in the genome, whatever its length,
+	       * hence each side of an intron must bring new bases with an entropy of at least MINNEWEXON, unless this is a known intron
+	       * if vp is not the first exon, the left side was already verified
 	       */
 	      if (intron >= 20 && up->mateA1 == 0 && ! up->acceptor && ! vp->donor &&
-		  (up->ali - dx < MINNEWEXON || vp->chainAli - dx < MINNEWEXON)
+		  (alignIsLowEntropy (dna, x1 + dx, x2, MINNEWEXON) ||
+		   (! vp->previous && alignIsLowEntropy (dna, vp->x1, vp->x2 - dx, MINNEWEXON))
+		   )
 		  )
 		continue ;
 	      if (vp->chainScore - dx > bestPreviousScore)
@@ -2551,12 +2605,12 @@ static void alignSelectBestDynamicPath (const PP *pp, BB *bb, Array aaa, Array a
       BOOL ok = TRUE ;
       int chainDx = wp->chainX2 - wp->chainX1 + 1 ;
       int readLn = arrayMax (arr(bb->dnas, wp->read, Array)) ;
-      if (bb->shortMode)
-	{
-	  if (chainDx < bb->minAli[ISSHORTCLASS (*dictName (pp->bbG.dict, wp->chrom >> 1)) ? 1 : 0])
-	    ok = FALSE ;
-	}
-      else if (chainDx < readLn && chainDx < minAli)
+      int minAli, minScore ;
+      alignLimits (pp, bb, readLn, wp->chrom, &minAli, &minScore) ;
+      /* reject this chain before comparing it to the next ones, a polyA may otherwise mask the correct alignment */
+      if (chainDx < minAli ||
+	  alignIsLowEntropy (dna, wp->chainX1, wp->chainX2, saMinEntropy (pp, minAli, readLn))
+	  )
 	ok = FALSE ;
       for (int ic = 1 ; ok && ic < chain ; ic++)
 	{
@@ -2567,7 +2621,7 @@ static void alignSelectBestDynamicPath (const PP *pp, BB *bb, Array aaa, Array a
 	  int dz = z2 - z1 ;
 	  int du = up->chainX2 - up->chainX1 ;
 	  int dw = wp->chainX2 - wp->chainX1 ;
-	  int tc = *dictName(pp->bbG.dict,wp->chrom >> 1) ;
+	  int tc = wp->targetClass ;
 	  if (
 	      (2 * dz > du || 2 * dz > dw) /* significant overlap */
 	      && (up->chainScore > 2 * wp->chainScore   || up->chainScore > wp->chainAli + pp->bonus[tc] * bb->errCost) /* 10: allow for class bonus */
@@ -2668,7 +2722,7 @@ static void alignSelectBestDynamicPath (const PP *pp, BB *bb, Array aaa, Array a
 	  ii-- ;
 	  up = arrp (aa, ii, ALIGN) ; 
 	  
-	  int tc = *dictName(pp->bbG.dict,up->chrom >> 1) ;
+	  int tc = up->targetClass ;
 	  int chain = up->chain ;
 	  int chainX1 = up->x1 ;
 	  int chainX2 = up->chainX2 ;
@@ -2682,7 +2736,6 @@ static void alignSelectBestDynamicPath (const PP *pp, BB *bb, Array aaa, Array a
 	  
 	  for (vp = up, jj = ii ; jj < iMax && vp->chain == chain ; jj++, vp++)
 	    {
-	      vp->targetClass = tc ;
 	      vp->ali = vp->x2 - vp->x1 + 1 ;
 	      vp->score = vp->ali - errCost * vp->nErr ;
 	      if (vp->score < -10)
@@ -2702,14 +2755,11 @@ static void alignSelectBestDynamicPath (const PP *pp, BB *bb, Array aaa, Array a
 	  if (chainAli > dnaLn)
 	    chainAli = dnaLn ;
 
-	  /* filter, the bonus does not count, in a short-read library the limits depend on the length of the target */
-	  int isShort = bb->shortMode && ISSHORTCLASS (tc) ? 1 : 0 ;
-	  int minScore = bb->minScore[isShort] ;
-	  if (! bb->shortMode && pp->minScore <= 0 && minScore > dnaLn - errCost)
-	    minScore = dnaLn - errCost ;  /* by default, accept one error in a short read which is completely aligned */
+	  /* filter, the bonus does not count */
+	  int minAli, minScore ;
+	  alignLimits (pp, bb, dnaLn, up->chrom, &minAli, &minScore) ;
 	  if (chainScore - pp->bonus[tc] * bb->errCost < minScore ||
-	      (! bb->shortMode && chainAli < dnaLn && chainAli < bb->runStat.p.minAli) ||
-	      (bb->shortMode && chainAli < bb->minAli[isShort]) ||
+	      chainAli < minAli ||
 	      chainErr > pp->errMax ||
 	      100 * chainAli < pp->minAliPerCent * dnaLn ||
 	      100 * chainErr > pp->errRateMax * chainAli ||
@@ -3433,6 +3483,7 @@ static void alignDoOneRead (const PP *pp, BB *bb
   int errCost = bb->errCost ;
   /*   unsigned int uu = 0 ; */
   int donor = 0, acceptor = 0 ;
+  int targetClass = 0 ;
   int intronBonus  = 1 ; /* this is a coodinate bonus, not a score bonus */
   /*
     BOOL ignoreIntronSeeds = FALSE ;
@@ -3478,6 +3529,7 @@ static void alignDoOneRead (const PP *pp, BB *bb
 	  dnaG = arr (pp->bbG.dnas, chrom >> 1, Array) ;
 	  dnaGR = arr (pp->bbG.dnasR, chrom >> 1, Array) ;
 	  chromLength = arrayMax (dnaG) ;
+	  targetClass = pp->targetClasses[chrom >> 1] ; /* then carried in the ALIGN */
 	}
 
       x1 = hit->x1 ;
@@ -3563,6 +3615,7 @@ static void alignDoOneRead (const PP *pp, BB *bb
 	      memset (ap, 0, sizeof (ALIGN)) ;
 	      ap->read = read ;
 	      ap->chrom = chrom ;
+	      ap->targetClass = targetClass ;
 	      ap->a0 = a0 ;
 	      ap->a1 = a1 ;
 	      ap->a2 = a2 ;
@@ -3903,7 +3956,7 @@ void saAlignDo (const PP *pp, BB *bb)
   bb->runStat.p.minAli = rp.minAli[0] ;
   bb->shortMode = rp.shortMode ;
   for (int i = 0 ; i < 2 ; i++)
-    { bb->minAli[i] = rp.minAli[i] ; bb->minScore[i] = rp.minScore[i] ; }
+    bb->minScore[i] = rp.minScore[i] ;
   if (bb->isPilot)
     {
       s0 = (RunSTAT *) halloc (sizeof (RunSTAT), bb->h) ;
@@ -4068,15 +4121,32 @@ void saAlignDo (const PP *pp, BB *bb)
 		  if (zp->seed1 < zp->seed16) k8 = 8 ;
 		  if (zp->seed1 < zp->seed32) k8 = 8 ;
 		  if (0 && zp->seed1 < 2 * zp->seed8) k8 = 8 ;
+		  /* A 9-mer hit has a low weight, hence a chance hit of a long seed on the genome would mask the true hits on a short target
+		   * so the clusters on the short targets, already ordered, are only compared to the best cluster on a short target
+		   */
+		  COUNTCHROM *zps = 0 ;
+		  int ks = 0 ;
+		  BOOL done[2] = {FALSE, FALSE} ; /* stop at the first rejected cluster, separately on the long and on the short targets */
 		  for (k = 0 ; k < kk ; k++, zp++)
 		    {
+		      int kz = k ;
+		      int isShort = (zp->chrom & CW_SHORT) ? 1 : 0 ;  /* same coding as cw->nam */
+		      COUNTCHROM *zpb = zp0 ;
+		      if (done[isShort])
+			continue ;
+		      if (isShort)
+			{
+			  if (! zps) zps = zp ;
+			  zpb = zps ;
+			  kz = ks++ ;
+			}
 		      /* select best clusters */
 		      if (
-			  ( k > k8 && zp->weight < zp0->weight && zp->seeds < 3) ||
-			  (k >= k8 && 3 * zp->weight < zp0->weight) ||
-			  (k < k8 && 4 * zp->weight < zp0->weight)
+			  ( kz > k8 && zp->weight < zpb->weight && zp->seeds < 3) ||
+			  (kz >= k8 && 3 * zp->weight < zpb->weight) ||
+			  (kz < k8 && 4 * zp->weight < zpb->weight)
 			  )
-			break ;
+			{ done[isShort] = TRUE ; continue ; }
 		      for (int i = zp->i1 ; i <= zp->i2 ; i++)
 			{
 			  HIT *up = bigArrp (hits, i, HIT) ;
@@ -4143,22 +4213,24 @@ void saAlignDo (const PP *pp, BB *bb)
 	}
       else if (! redo || pass > 0)
 	{
-	  rq.minAli[0] = rLimits.minAli[0] ;
-	  rq.minScore[0] = rLimits.minScore[0] ;
+	  for (int i = 0 ; i < 2 ; i++)
+	    { rq.minAli[i] = rLimits.minAli[i] ; rq.minScore[i] = rLimits.minScore[i] ; }
 	  saRunParPublish (bb, &rq) ; /* release the other blocks */
-	  if (redo ||
+	  if (redo || pp->minEntropy < 0 || /* the first pass used a low limit on the entropy of the reads */
 	      rq.minAli[0] != rp.minAli[0] || rq.minScore[0] != rp.minScore[0] || memcmp (&(rq.adaptors), &codingAdaptors, sizeof (ADAPTORS)))
 	    bb->redoPilot = TRUE ;
 	  redo = FALSE ;
 	}
       char tBuf[25], bufS[64] ;
-      sprintf (bufS, ", short-read library, minAli=%d on the short targets", rq.minAli[1]) ;
+      bufS[0] = 0 ;
+      if (pp->shortLength)
+	sprintf (bufS, "%s, minAli=%d on the short targets", rq.shortMode ? ", short-read library" : "", rq.minAli[1]) ;
       fprintf (stderr, "PILOT %s run %s lane %d pass %d aligned bases %ld errors %ld intron supports %ld : isRna=%d errCost=%d minAli=%d minScore=%d%s%s\n"
 	       , timeBufShowNow (tBuf)
 	       , dictName (pp->runDict, bb->run), bb->lane, pass
 	       , baseAligned, nErr, iSupport 
 	       , rq.isRna, rq.errCost, rq.minAli[0], rq.minScore[0]
-	       , rq.shortMode ? bufS : ""
+	       , bufS
 	       , redo || bb->redoPilot ? " REDO" : ""
 	       ) ;
       rp = rq ;

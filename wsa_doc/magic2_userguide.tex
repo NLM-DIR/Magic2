@@ -942,12 +942,17 @@ targets, it switches to the short-read mode:
 \item All the alignments of a read are compared with the same score.  A
   short target receives a bonus equivalent to one mismatch, so a known
   micro-RNA is preferred to the matching position on the genome.
-\item Shorter alignments are accepted, down to 12 bases when the short
-  targets total less than 0.25~Mb.  This minimum increases by one base each
-  time the total length is multiplied by four, to limit chance matches.
+\item Shorter alignments are accepted.  The minimum is chosen to keep the
+  matches due to chance below 1\%, given the length of the read and the total
+  length of the short targets.  For a 22-base read it is 14 bases if the short
+  targets total 0.1~Mb, 15 for 0.25~Mb and 16 for 1~Mb.
 \item The sequences read many times that do not align on any target are
   exported (Section~\ref{sec:unaligned}).
 \end{itemize}
+
+The minimum can be imposed with \code{--shortMinAli} \textit{n}, but we
+recommend not to do so.  If it is too low, many reads align by chance; if it is
+too high, the shorter micro-RNAs are lost.
 
 The adaptor is recognised from the reads that align on a target.  If nearly
 nothing aligns, provide it with \code{--adaptor1}, otherwise the reads would
@@ -1038,12 +1043,15 @@ strand, GT-AG motif support, and read count per run. Example:
 
 \subsection{Poly-A addition sites}
 
-An addition site is called when at least 8 terminal bases of a read
-(12 if they contain a non-A/T letter) match a poly-A extension in the
-3$'$ end of forward reads or a poly-T extension in the 5$'$ end of
-reverse reads, and these bases do not align to the genome.  This
-evidence is accumulated per genomic position and reported per run in
-TSF format, analogous to the intron support table.
+An addition site is called when a read ends in a poly-A tail, or starts
+with a poly-T if it is read from the opposite strand, and these bases do not
+align to the genome.  The tail must contain at least 7 A, and 90\% of A in its
+first 30 bases, or in its first 40 bases if it is longer.  It may have any
+length, and may be followed by an adaptor.  This evidence is accumulated per
+genomic position and reported per run in TSF format, analogous to the intron
+support table.  The position is the \code{polyA\_after\_base}, i.e.\ the last
+aligned base before the tail, in the direction of the RNA: if the tail starts at
+base 107, the exported position is 106.
 
 
 \begin{lstlisting}
@@ -1256,8 +1264,8 @@ Unaligned\_bases  & Number of unaligned bases. \\
 Genome\_length  & Cumulated length of the class G (genomic) targets. \\
 CDS\_utr\_intronic\_intergenic\_Bases & Number and fraction of bases mapping in the different annotated regions. \\
 ATGCN   & Number of bases A, T, G, C or other in the raw reads. \\
-Clipped\_polyA & Number of reads with at least 8 overhanging terminal A. \\
-Clipped\_polyT & Number of reads with at least 8 overhanging initial T. \\
+Clipped\_polyA & Number of reads ending in a poly-A tail. \\
+Clipped\_polyT & Number of reads starting with a poly-T. \\
 polyA\_sites  & Number of observed polyA addition sites. \\
 WiggleCumul  & Total number of bases represented in the coverage plots (wiggles). \\
 Errors & Number (and fraction of aligned bases) of mismatched bases. \\

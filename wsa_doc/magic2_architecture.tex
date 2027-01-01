@@ -353,11 +353,41 @@ The limits are then:
         and at most 30.
         It does not apply if the whole read is aligned.
 \end{itemize}
+These limits concern the long targets.
+The short targets have their own limit, the same in all libraries
+(Section~\ref{sec:short_minimum}), otherwise the limits of the genome would
+reject the micro-RNAs when the adaptor is not recognised.
 
 In a simulation where 95\,\% of the 100-base reads are random sequences, 58\,\%
 of these were aligned by chance on a 60\,Mb genome when all the alignments
 were included in the average, and 0.06\,\% with this rule, without any loss of
 the true reads.
+
+\subsection{Minimal entropy}
+\label{sec:entropy}
+
+The limits on the length assume that the sequence is random.
+The complexity is measured by the Shannon entropy of the pairs of consecutive
+bases, multiplied by their number, and expressed in equivalent bases.
+In 22 bases, the entropy of a random sequence is about 18, the entropy of
+(AC)$_n$ is 5, and the entropy of a poly(A) is zero.
+The logarithms are tabulated, and the computation only reads the bases of the
+read.
+
+By default, \texttt{minEntropy} is half of \texttt{minAli}, and never more than
+half of the length of the read.
+It is applied twice:
+\begin{itemize}
+  \item to the whole read, before the seeds are extracted, using the smallest
+        \texttt{minAli} among the long and the short targets, so that a
+        micro-RNA is not rejected because of the limit of the genome.
+        These reads are counted as \texttt{Low\_entropy\_reads}.
+  \item to the aligned part of the read, using the limit of its target, before
+        the candidate alignments are compared.
+        Otherwise, in a read with a long poly(A) tail, the match of the tail on
+        an A-rich tract could mask the correct alignment.
+\end{itemize}
+The first pass of the pilot block uses a limit of 5.
 
 \subsection{Reprocessing and zero read loss}
 \label{sec:pilot_reprocess}
@@ -1143,12 +1173,27 @@ When a read has an error close to its end, a random seed located within
 \texttt{maxIntron} often overlaps the true exon and extends it by one or two
 bases, and would be accepted as a new exon since the total score increases.
 A true exon brings nearly all its bases.
-A gap of 20 bases or more is therefore accepted only if the fragments on each
-side bring at least 8 bases not covered by the other, unless the intron is
-known from the annotation.
+
+A minimal number of new bases would not be sufficient.
+The 3$'$ end of a transcript is often A-rich, and an A-rich sequence or a
+poly(A) tail has many matches in the genome, whatever its length.
+The contribution is therefore measured by its entropy
+(Section~\ref{sec:entropy}).
+A gap of 20 bases or more is accepted only if the bases brought by the
+fragment on each side, and not covered by the other, have an entropy of at
+least 8, i.e.\ at least 11 bases, unless the intron is known from the
+annotation.
+A known intron is recognised by the donor and acceptor positions that its seed
+has registered in the exon fragments.
+All these data are local, the annotation is never searched during the
+alignment.
+
 In a simulation without annotation, with exons of 16 to 21 bases, imposing a
 length of 22 bases finds 6\,\% of these exons, whereas this rule finds
 63\,\%, with a similar number of false exons.
+In a simulation of reads ending in a poly(A) tail, on a genome containing
+A-rich tracts, 17\,\% of the reads have a false last exon if only 8 new bases
+are requested, and 0.03\,\% with this rule.
 
 \paragraph{Pruning --- optimality in a DAG.}
 The candidate set naturally forms a directed acyclic graph (DAG):
@@ -1540,8 +1585,9 @@ individual score (or all tied-best scores) is retained.
 Reads or pairs whose best score falls below \texttt{minScore}
 or whose aligned length is below \texttt{minAli} are discarded.
 Both limits are chosen by the pilot block (Section~\ref{sec:pilot_limits}).
-In short-read mode, they are lower and depend on the length of the
-target (Section~\ref{sec:short_minimum}).
+In short-read mode, and on the short targets in all libraries, they are
+lower and depend on the length of the targets and of the read
+(Section~\ref{sec:short_minimum}).
 
 \subsection{Long-read rafias}
 \label{sec:rafias}
@@ -1637,6 +1683,9 @@ The split is necessary because the first overhang base has a 25\,\%
 probability of matching the genomic sequence by chance, which
 otherwise shifts the composite histogram and obscures the adaptor
 signal.
+An alignment shorter than the unaligned bases preceding it is not used: in a
+large genome it may be a chance match of the adaptor itself, present in all
+the reads, which would give a wrong consensus.
 
 To reconstruct the adaptor consensus, the histogram with the highest
 total count is selected (say, the A histogram, implying the adaptor
@@ -1706,9 +1755,13 @@ In this mode, whatever the strand of the library, a
 poly(A) tail is sought at the 3$'$ end of the reads and a poly(T)
 tail at their 5$'$ end, the two being equivalent by
 symmetry.
-Tails carrying at least eight consecutive A (or T) residues are
-recorded, accumulated across reads, and reported as candidate poly(A)
-addition sites.
+A tail is recognised if it starts at the end of the alignment, contains at
+least 7~A (or T), and if 90\,\% of its first 30 bases are A, followed by at most
+9 other bases.
+If 90\,\% of its first 40 bases are A, the tail may have any length, and may be
+followed by an adaptor: long tails are frequent, in particular in embryos.
+The tails are recorded, accumulated across reads, and reported as candidate
+poly(A) addition sites.
 Reads aligning exactly and without error up to their trimmed
 adaptors or poly-A
 are counted as perfectly aligned.
@@ -1726,10 +1779,23 @@ adaptor detection: the 5$'$ end of forward reads and the 3$'$ end
 of reverse reads.
 The 12 known \textit{C.~elegans} SL sequences (SL1--SL12) are
 hard-coded in the program~\citep{blumenthal2002}.
+An SL is recognised if at least 7 bases are visible, with 90\,\% identity.
+The genome often matches the last bases of the SL, in particular the AG of the
+acceptor site, so up to 5 aligned bases may be given back to the SL.
+These 12 sequences are very similar, and differ by as little as one base: all
+are compared to the read and the best match is selected.
+If the visible part is too short to distinguish several SLs, the smallest number
+is reported.
+In antisense reads, the complement of the SL is searched at the 3$'$ end, before
+the overhang contributes to the recognition of the adaptor.
+
 Reads carrying a recognised SL are trimmed at the SL boundary,
-the SL identity is recorded, and the counts are reported in the
-TSF output, providing a direct census of trans-splicing activity
-across the transcriptome.
+the SL identity is recorded, and the counts are reported in
+\texttt{runStats.tsf} and, site by site, in \texttt{SL.tsf}, providing a direct
+census of trans-splicing activity across the transcriptome.
+The tag field has the form \texttt{G.chrom\_\_position\_\_\_SL1}, where the
+position is the first base of the RNA after the SL, and the strand is the
+strand of the RNA.
 
 SL detection is activated by specifying the target organism, either for all the
 runs, using \texttt{--species worm} on the command line, or run by run, using
@@ -1824,6 +1890,8 @@ The 9-mers are taken at every position, and would outnumber the 16-mers or
 18-mers of the genome.
 They receive the minimal weight when the candidate targets are selected, so
 that a longer alignment on the genome is not discarded at this stage.
+Conversely, the candidate short targets are only compared with each other, so
+that a chance seed on the genome does not mask a micro-RNA.
 The scoring is the same for all targets, with two settings:
 \begin{itemize}
   \item \texttt{errCost} is always 4.
@@ -1847,27 +1915,47 @@ length, and \texttt{minScore} on the score before any bonus.
 In an ordinary library they are usually 30 and 23 on the human genome
 (Section~\ref{sec:pilot_limits}), which leaves few false positives but would
 reject every micro-RNA.
-In short-read mode, both are derived from the length $T$ of the indexed
-target.
+In short-read mode, both are derived from the cumulated length $T$ of the
+targets and from the length $\ell$ of the clipped read.
 
-A random read matches over $m$ bases about $6T/4^m$ times, counting both
-strands and the three positions left when $m$ is two bases shorter than the
-read.
-The two limits are set to
-\[
-  m(T) = \max\left(12,\ \lceil \log_4 T \rceil + 3\right),
-\]
-which keeps this number below 0.1.
-For the short targets, $m(T)$ is 12 up to a total of 0.26\,Mb, enough for
-the human micro-RNA precursors, 13 up to 1\,Mb, and one more each time the
-length is multiplied by four.
-For the long targets the same formula gives 19 in human.
+A random read has about $2\,(\ell-m+1)\,T/4^m$ matches of $m$ bases,
+counting both strands and all the positions in the read.
+The two limits are set to $m(\ell,T)$, the smallest length, at least 12, for
+which this number is below 0.01.
+\begin{center}
+\begin{tabular}{lrrrr}
+\toprule
+Targets & $\ell=14$ & $\ell=18$ & $\ell=22$ & $\ell=30$ \\
+\midrule
+0.1\,Mb of short targets  & 13 & 14 & 14 & 15 \\
+0.25\,Mb of short targets & 14 & 14 & 15 & 15 \\
+1\,Mb of short targets    & 14 & 15 & 16 & 16 \\
+Human genome              & -- & -- & 21 & 22 \\
+\bottomrule
+\end{tabular}
+\end{center}
+A dash means that the read is too short to be aligned, even if it matches
+exactly.
+The limit increases by one base each time $T$ is multiplied by four: a
+smaller set of short targets accepts shorter fragments.
+The length of the read matters because 14 bases matching exactly are
+significant if they are the whole read, but may be due to chance inside a
+longer read.
+
+The limit on the short targets does not depend on the presence of the genome
+in the index, and is also applied in an ordinary library.
+In a simulated library of inserts of 12 to 45 bases, aligned on 0.26\,Mb of
+short targets, a fixed limit of 12 accepts 46\,\% of the random reads; with
+this rule, 2\,\% are accepted and 97\,\% of the true fragments are kept.
 
 The two limits differ only when the alignment contains errors.
-On a target with $m(T) = 12$, a 16-base read with one mismatch scores 12 and
-is accepted, whereas a 14-base read with one mismatch is long enough but
-scores 10, and is rejected.
-As usual, a value given on the command line overrides the computed one.
+If $m(\ell,T)=15$, a 22-base read with one mismatch scores 18 and is
+accepted, whereas an 18-base read with one mismatch is long enough but scores
+14, and is rejected.
+On the command line, \texttt{--minAli} and \texttt{--minScore} replace the
+computed limits on the long targets, and \texttt{--shortMinAli} replaces both
+limits on the short targets, whatever the length of the read.
+We recommend not to modify the latter.
 
 \subsection{Merging identical reads}
 \label{sec:short_merge}
@@ -2213,7 +2301,8 @@ Each record identifies one site, one run, and one strand.
 The tag field has the form \texttt{G.chrom\_\_position}, where
 \texttt{G} denotes a genomic locus (as opposed to a gene model
 coordinate), the chromosome name is verbatim from the FASTA, and
-the position is the last aligned base before the poly(A) tail.
+the position is the \texttt{polyA\_after\_base}, i.e.\ the last aligned base
+before the poly(A) tail, in the direction of the RNA.
 The format code is \texttt{ti} (one text, one integer):
 \texttt{Strand} (\texttt{+} or \texttt{-}) and \texttt{n}
 (number of reads with a poly(A) or poly(T) tail ending at this
@@ -2289,7 +2378,8 @@ At read level: \texttt{Aligned\_reads}, \texttt{Unaligned\_reads},
 \texttt{Partial\_reads} (one mate aligned), and
 \texttt{Complex\_reads} (unusual alignment structure).
 \texttt{Low\_entropy\_reads} counts reads filtered out before
-alignment due to insufficient sequence complexity.
+alignment due to insufficient sequence complexity
+(Section~\ref{sec:entropy}).
 
 \paragraph{Base counts.}
 \texttt{Bases} gives total, R1, and R2 base counts as three integers
@@ -2375,12 +2465,15 @@ Short-read mode          & on if $>30$\,\% of the clipped pilot reads are
 \texttt{wiggle\_step}    & 1 (small genomes); 10 (human/mouse) \\
 \texttt{minAli}          & half of the average aligned length, at most 30
                            (Section~\ref{sec:pilot_limits}); \\
-                         & $m(T)$ in short-read mode (Section~\ref{sec:short_minimum}) \\
+                         & $m(\ell,T)$ in short-read mode (Section~\ref{sec:short_minimum}) \\
 \texttt{minScore}        & $m_0$, i.e.\ 23 in human (Section~\ref{sec:pilot_limits});
-                           $m(T)$ in short-read mode \\
+                           $m(\ell,T)$ in short-read mode \\
+\texttt{shortMinAli}     & $m(\ell,T)$ on the short targets, in all libraries
+                           (Section~\ref{sec:short_minimum}) \\
 Unaligned short reads    & 10{,}000 sequences at most, down to 1/1000 of the top
                            count (Section~\ref{sec:short_unaligned}) \\
-Novel intron             & at least 8 new bases on each side (Section~\ref{sec:dp}) \\
+\texttt{minEntropy}      & half of \texttt{minAli} (Section~\ref{sec:entropy}) \\
+Novel intron             & new bases of entropy at least 8 on each side (Section~\ref{sec:dp}) \\
 \texttt{maxIntron}       & 1{,}000{,}000\,bases \\
 \bottomrule
 \end{tabular}

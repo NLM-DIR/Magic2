@@ -831,12 +831,18 @@ void saRunStatExport (const PP *pp, int run, GeneCounts gcs)
 		}
 	    }
 
-	  for (int i = 0 ; i < SLMAX ; i++)
+	  for (int i = 1 ; i < SLMAX ; i++)  /* 1 for SL1, see alignFindSL */
 	    if (up->nClippedSls[i])
-	      aceOutf (ao, "%s\tClipped_SL%d\tit\t%ld\t%s\n"
-		       , runNam
-		       , i, up->nClippedSls[i], "SL_sequence"
-		       ) ;
+	      {
+		char buf[64] = {0} ;
+		const char *sl = pp->SLs && i <= arrayMax (pp->SLs) ? arr (pp->SLs, i - 1, char *) : "" ;
+		for (int j = 0 ; sl[j] && j < 63 ; j++)
+		  buf[j] = ace_upper (dnaDecodeChar[(int)sl[j]]) ;
+		aceOutf (ao, "%s\tClipped_SL%d\tit\t%ld\t%s\n"
+			 , runNam
+			 , i, up->nClippedSls[i], buf
+			 ) ;
+	      }
 	  if (up->nClippedPolyA)
 	    aceOutf (ao, "%s\tClipped_polyA\ti\t%ld\n"
 		     , runNam
@@ -889,15 +895,19 @@ void saRunStatExport (const PP *pp, int run, GeneCounts gcs)
 		   , runNam
 		   , rp.minScore[0]
 		   ) ;
-	  if (rp.shortMode) /* short-read library, see saRunParShort */
-	    aceOutf (ao, "%s\tShort_read_library_minAli_on_short_targets\ti\t%d\n"
-		     , runNam
+	  if (pp->shortLength) /* in a short-read library this is the limit for a 22 bases read, see saShortMinAli */
+	    aceOutf (ao, "%s\t%sminAli_on_short_targets\ti\t%d\n"
+		     , runNam, rp.shortMode ? "Short_read_library_" : ""
 		     , rp.minAli[1]
 		     ) ;
 	  
 	  aceOutf (ao, "%s\tminReadLength\ti\t%d\n"
 		   , runNam
 		   , rp.shortMode ? rp.minLength : pp->minLength
+		   ) ;
+	  aceOutf (ao, "%s\tminEntropy\ti\t%d\n"
+		   , runNam
+		   , saReadMinEntropy (pp, rp.minAli[0], rp.shortMode ? 22 : 100)
 		   ) ;
 	  aceOutf (ao, "%s\tseedLength\ti\t%d\n"
 		   , runNam

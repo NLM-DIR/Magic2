@@ -672,7 +672,7 @@ BOOL saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
   long int nClippedReads1 = 0 ;
   long int nReads1 = 0 ;
   long int nReads2 = 0 ;
-  int minEntropy = pp->minEntropy >= 0  ? pp->minEntropy : 5 ;
+  int minAli = 0 ; /* limit on the long targets, zero in the first pass of the pilot block, the targets may not yet be loaded */
   int minLength = pp->minLength ;
   ADAPTORS adaptors = {{0}} ;
   BOOL newMultiplicity = FALSE ;
@@ -701,6 +701,7 @@ BOOL saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
       bb->isRna = rp.isRna ;
       bb->errCost = rp.errCost ;
       bb->runStat.p.minAli = rp.minAli[0] > 0 ? rp.minAli[0] : pp->seedLength ;
+      minAli = bb->isPilot ? 0 : rp.minAli[0] ;
       bb->shortMode = rp.shortMode ;
       if (bb->shortMode)
 	minLength = rp.minLength ;
@@ -734,6 +735,7 @@ BOOL saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
 	}
 
       int iMax = arrayMax (dna) ;
+      BOOL isEmpty = iMax ? FALSE : TRUE ;
       bb->runStat.p.nBase1 += (ia & 0x1) ? 0 : iMax * mult ;
       bb->runStat.p.nBase2 += (ia & 0x1) ? iMax * mult : 0 ;
       if (! bb->isGenome)
@@ -771,10 +773,16 @@ BOOL saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
 	}
 
       iMax = arrayMax (dna) ;
-      if (! iMax) continue ;
-      iMaxMax = iMaxMax > iMax ? iMaxMax : iMax ;
+      if (isEmpty) continue ;
       nReads1 += (ia & 0x1) ? 0 : mult ;
       nReads2 += (ia & 0x1) ? mult : 0 ;
+      if (! iMax)
+	{ /* the read starts with the adaptor: an adaptor dimer, count it as a read, too short */
+	  array (bb->runStat.p.clippedLengthDistribution, 0, long int) += mult ;
+	  bb->runStat.p.tooShort += mult ;
+	  continue ;
+	}
+      iMaxMax = iMaxMax > iMax ? iMaxMax : iMax ;
       if (! bb->isGenome)
 	{
 	  unsigned char *cp = arrp (dna, 0, unsigned char) ;
@@ -793,16 +801,13 @@ BOOL saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
 	      arrayMax (dna) = 0 ;
 	      continue ;
 	    }
-	  if (minEntropy > 0)
+	  int minEntropy = saReadMinEntropy (pp, minAli, iMax) ;
+	  if (minEntropy > 0 && oligoEntropy (arrp (dna, 0, unsigned char), iMax, minEntropy) < minEntropy)
 	    {
-	      int entropy = oligoEntropy (arrp (dna, 0, unsigned char), iMax, minEntropy) ;
-	      if (entropy < minEntropy && entropy < iMax/2)
-		{
-		  bb->runStat.p.lowEntropy += mult ;
-		  bb->runStat.p.lowEntropyBases += iMax * mult ;
-		  arrayMax (dna) = 0 ;
-		  continue ;
-		}
+	      bb->runStat.p.lowEntropy += mult ;
+	      bb->runStat.p.lowEntropyBases += iMax * mult ;
+	      arrayMax (dna) = 0 ;
+	      continue ;
 	    }
 	}
 

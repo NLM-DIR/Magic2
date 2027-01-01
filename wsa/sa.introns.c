@@ -764,7 +764,7 @@ void saPolyAsExport (PP *pp, int run)
       POLYA *up ;
       long int ii ;
       
-      aceOutf (ao, "### PolyAd support in tsf format: chrom__a1,  run, i, strand, nb of reads supportingt the polyA\n") ;
+      aceOutf (ao, "### PolyA support in tsf format: chrom__a1,  run, i, strand, nb of reads supporting the polyA. a1 is the polyA_after_base, the last base aligned before the polyA\n") ;
       aceOutf (ao, "### Call bin/tsf -i %s -I tsf -O table -o my_table.txt to reformat this file into an excell compatible tab delimited table\n",
 	       aceOutFileName (ao)
 	       ) ;
@@ -800,7 +800,7 @@ void saSLsExport (PP *pp, int run)
     {
       const char *rNam = dictName (pp->runDict, run) ;
       AC_HANDLE h = ac_new_handle () ;
-      char *fNam = hprintf (h, "%s%s.SLs.tsf"
+      char *fNam = hprintf (h, "%s%s.SL.tsf"
 			    , pp->outFileName
 			    , rNam
 			    ) ;
@@ -808,7 +808,7 @@ void saSLsExport (PP *pp, int run)
       SLS *up ;
       long int ii ;
       
-      aceOutf (ao, "### SL support in tsf format: chrom__a1,  run, i, strand, nb of reads supportingt the polyA\n") ;
+      aceOutf (ao, "### SL support in tsf format: chrom__a1___SL,  run, i, strand, nb of reads supporting the trans-spliced leader. a1 is the first base of the RNA after the SL\n") ;
       aceOutf (ao, "### Call bin/tsf -i %s -I tsf -O table -o my_table.txt to reformat this file into an excell compatible tab delimited table\n",
 	       aceOutFileName (ao)
 	       ) ;

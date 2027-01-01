@@ -106,7 +106,7 @@ typedef struct runParamStruct {  /* one per run, imposed by the user or fixed by
   int errCost ;
   int strand ;                   /* imposed by the user, 1: forward, -1: reverse, 2: unstranded, 0: not specified */
   BOOL shortMode ;
-  int minAli[2], minScore[2] ;   /* 0: long targets, 1: short targets */
+  int minAli[2], minScore[2] ;   /* 0: long targets, 1: short targets. On the short targets, and in shortMode, see saShortMinAli */
   int minLength ;                /* only used in shortMode, minimal length of a clipped read */
 } RUNPAR ;
 
@@ -264,7 +264,7 @@ typedef struct bStruct {
   BOOL isRunRepeated ;
   BOOL lostReadNaming ;  /* identical reads are merged and renamed zz.<lane>.<number>#<multiplicity> */
   BOOL shortMode ;       /* short-read library, chosen by the pilot block, see saRunParShort */
-  int minAli[2], minScore[2] ;  /* 0: long targets, 1: short targets, only used in shortMode */
+  int minScore[2] ;  /* 0: long targets, 1: short targets */
   struct pilotStruct *pilot ;   /* the reads of the pilot block, before they are clipped, selected and merged */
   BOOL redoPilot ;              /* the parameters of the run differ from those used by the pilot block, code and align it again */
   long int nShortDropped ;      /* reads of the pilot block already dropped because they are shorter than minLength */
@@ -400,6 +400,7 @@ typedef struct pStruct {
   BOOL isDna, isRna ;
   int bonus[256] ;        /* class bonus, in units of errCost, chosen while creating the index, then read in IDX/tConfig */
   BOOL smallClass[256] ;  /* TRUE if the class is small, only used while creating the index */
+  unsigned char *targetClasses ; /* class of each target, indexed by chrom >> 1, avoids a search in bbG.dict during the alignment */
   DICT *runDict ;
   DICT *targetClassDict ;
   DICT *geneDict ;
@@ -424,6 +425,7 @@ typedef struct pStruct {
   int userErrCost, errCost ;
   int errMax ;       /* (--align case) max number of errors in seed extension */
   int minScore, minAli, minAliPerCent ;
+  int shortMinAli ;  /* --shortMinAli, minimal length and score on the short targets, 0: see saShortMinAli */
   int minLength, minEntropy ;
   int userMinLength ; /* --minReadLength, in short-read mode it may be shorter than the seeds */
   int errRateMax ;       /* (--align case) max number of errors in seed extension */
@@ -637,6 +639,9 @@ void saRunParInit (Array users) ;                 /* register the choices of the
 void saRunParWait (BB *bb, RUNPAR *rp) ;          /* the pilot block proceeds, the other blocks wait for its choices */
 void saRunParPublish (BB *bb, RUNPAR *rp) ;       /* called once by the pilot, releases the other blocks */
 void saRunParShort (const PP *pp, RUNPAR *rp) ;   /* called by the pilot of a short-read library, sets shortMode, errCost, minAli, minScore */
+int saShortMinAli (const PP *pp, int ln, BOOL isShort) ; /* limit on a short target, or in a short-read library, for a read of length ln */
+int saMinEntropy (const PP *pp, int minAli, int ln) ;      /* limit on the entropy of the aligned part of a read of length ln */
+int saReadMinEntropy (const PP *pp, int minAli, int ln) ;  /* limit on the entropy of the whole read */
 void saPilotLimits (const PP *pp, BB *bb, RUNPAR *rp, long int *nBasesp, long int *nErrp) ; /* sets minAli, minScore, counts the significant alignments */
 BOOL saRunParGet (int run, RUNPAR *rp) ;          /* never waits, returns TRUE if the parameters are fixed */
 void saRunParDestroy (void) ;

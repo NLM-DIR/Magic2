@@ -222,10 +222,8 @@ setenv SV     v131.82.16M.wig.nov16     # same seed 16 ATTENTION reset seedLengt
 setenv SVlast v131.82.16M.wig.nov16
 setenv SV     v132.83.18M.wig.dec2     # new index, smallGenes target automatic
 setenv SVlast v132.83.18M.wig.dec2
-setenv SV     v133.83.18M.wig.dec10    # fixed a bug of v132 hit->chrom related to encoding smallGenes
-setenv SVlast v133.83.18M.wig.dec10
-setenv SV     v134.81.18M.wig.dec31    # fixed a bug of v132 hit->chrom related to encoding smallGenes
-setenv SVlast v134.81.18M.wig.dec31
+# setenv SV     v134.81.18M.wig.dec31    # fixed a bug of v132 hit->chrom related to encoding smallGenes
+# setenv SVlast v134.81.18M.wig.dec31
 
 if ($SV == $SVlast) then
   \cp  /home/mieg/ace/bin.$ACEDB_MACHINE/sortalign bin/sortalign.$SV
@@ -248,8 +246,11 @@ setenv seedLength 18
 setenv maxTargetRepeats 31
 setenv maxTargetRepeats 82   # 82 = index of May, 81 = index of july with masking
 setenv maxTargetRepeats 83   # 83 = index of dec-2026, no masking, smallGenes
-setenv maxTargetRepeats 81   # 81 = index of dec-31-2026, no masking, smallGenes, all code revised by claude
+setenv maxTargetRepeats 84   # 84 = reconstruct and rerun v132 on jan 1 2027
+#setenv maxTargetRepeats 81   # 81 = index of dec-31-2026, no masking, smallGenes, all code revised by claude
 
+
+set dummyRuns="D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12"
 
 ##       SortalignPaperMasterScript.tcsh
 ## Author, Greg Boratyn, Danielle Thierry-Mieg, Jean Thierry-Mieg
@@ -1149,6 +1150,17 @@ foreach species (any)
     echo "$nRun.$run\t$mm\tt\t$multiP" >> $out.parallel.tsf
   end
 end
+
+foreach run ($dummyRuns)
+ set nRun=`echo "$nRun" | gawk '{print $1+1}'`
+ foreach mm ($allMethods)
+    echo "$nRun.$run\t$mm\tt\t1" >> $out.wallT.tsf
+    echo "$nRun.$run\t$mm\tt\t1" >> $out.cpu.tsf
+    echo "$nRun.$run\t$mm\tt\t1" >> $out.maxMem.tsf
+    echo "$nRun.$run\t$mm\tt\t1" >> $out.parallel.tsf
+  end
+end
+  
   ls -ls $out.*
   date >> COMPARE/timing.txt
 
@@ -1267,7 +1279,7 @@ foreach run ($runs)
     cat RESULTS/allSamStats.1 | gawk -F '\t' '{if($1 == run){m=$2;if(substr(m,1,2)=="01")m=m"."SV;printf("%2d_%s\t%s",k,run,m);for(i=3;i<=NF;i++)printf("\t%s",$i);printf("\n");}}' k=$nRun run=$run SV=$SV>> RESULTS/allSamStats
 end
 
-setenv runsN `echo "$runs" | gawk '{for(k=1;k<=NF;k++)printf("%2d_%s ",k,$k);}'`
+setenv runsN `echo "$runs $dummyRuns" | gawk '{for(k=1;k<=NF;k++)printf("%2d_%s ",k,$k);}'`
 
 set tsfMethods=`echo $methods | gawk '{sep="";for(i=1;i<=NF;i++){printf("%s%s",sep,$i);if(substr($i,1,2)=="01")printf(".%s",SV);sep=",";}}END{printf("\n");}' SV=$SV`
 echo $tsfMethods

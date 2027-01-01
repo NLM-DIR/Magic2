@@ -804,6 +804,60 @@ void saRunParPublish (BB *bb, RUNPAR *rp)
 } /* saRunParPublish */
 
 /*********************************************************************/
+/* Limit on the aligned length, and on the score without the class bonus, in the alignments on the short targets,
+ * and, in a short-read library, also on the long targets
+ *
+ *   A read of length ln has 2 * (ln - m + 1) * targetLength / 4^m matches of length m expected by chance,
+ *   return the smallest m, at least SHORTREADMIN, such that this number is below SHORTCHANCEMAX.
+ *   It depends on the cumulated length of the targets, and on the length of the read: a 14 bases read may be aligned
+ *   if it matches exactly, but in a longer read a match over 14 bases may be due to chance
+ *
+ *   i.e. in a 22 bases read: 14 on 0.1 Mb of short targets, 15 on 0.25 Mb, 16 on 1 Mb, 21 on the human genome
+ *
+ * --shortMinAli prevails on the short targets
+ */
+#define SHORTCHANCEMAX 0.01
+int saShortMinAli (const PP *pp, int ln, BOOL isShort)
+{
+  double z = 2.0 * (isShort ? pp->shortLength : pp->longLength) / SHORTCHANCEMAX ;
+  int m ;
+
+  if (isShort && pp->shortMinAli > 0)
+    return pp->shortMinAli ;
+  for (m = 0 ; m < 31 && (m < SHORTREADMIN || z * (ln > m ? ln - m + 1 : 1) > 1) ; m++)
+    z /= 4 ;
+  return m ;
+} /* saShortMinAli */
+
+/*********************************************************************/
+/* Limits on the entropy, in equivalent bases, see oligoEntropy: a random sequence of 22 bases has an entropy of about 18,
+ * (AC)n has an entropy of 5, and a polyA of 0
+ *   An A-rich sequence has many matches in the genome, whatever its length, the limits on the length cannot reject them
+ *   default: half of minAli, or of the length ln of the read if it is shorter, --minEntropy prevails
+ *
+ * saMinEntropy : limit on the aligned part of a read, given the limit minAli of this target
+ * saReadMinEntropy : limit on the whole read, it is dropped if it cannot be aligned on any target, so consider the smallest minAli
+ *   minAli is the limit on the long targets, zero in the first pass of the pilot block
+ */
+int saMinEntropy (const PP *pp, int minAli, int ln)
+{
+  int m = pp->minEntropy >= 0 ? pp->minEntropy : (minAli > 0 ? minAli/2 : 5) ;
+
+  return 2 * m < ln ? m : ln/2 ;
+} /* saMinEntropy */
+
+int saReadMinEntropy (const PP *pp, int minAli, int ln)
+{
+  if (minAli > 0 && pp->shortLength)
+    {
+      int m = saShortMinAli (pp, ln, TRUE) ;
+      if (m < minAli || ! pp->longLength)
+	minAli = m ;
+    }
+  return saMinEntropy (pp, minAli, ln) ;
+} /* saReadMinEntropy */
+
+/*********************************************************************/
 /* Limits of an ordinary library, chosen by the pilot block, the choices of the user are never modified
  *   In the pilot block, any alignment as long as a seed is accepted, because we do not yet know the nature of the library.
  *   A read foreign to the targets often has such a match by chance. If they were counted, a library with many foreign reads
@@ -812,6 +866,7 @@ void saRunParPublish (BB *bb, RUNPAR *rp)
  *   A read of length ln has about 2 * ln * targetLength / 4^m chance matches of length m
  *   Let m0 be the smallest length such that this number is below CHANCEMAX, say 19 for a bacteria, 23 in human if ln = 100
  *   An alignment is significant if it covers the whole read, or if its score, without the class bonus, is at least m0
+ *   The short targets have their own limit in all libraries, see saShortMinAli, the limits set here only concern the long targets
  *
  * minScore : m0
  * minAli   : half the average length of the significant alignments, at least m0, at most MINALIMAX
@@ -822,7 +877,7 @@ void saRunParPublish (BB *bb, RUNPAR *rp)
 void saPilotLimits (const PP *pp, BB *bb, RUNPAR *rp, long int *nBasesp, long int *nErrp)
 {
   long int ii, iMax = bb->aligns ? bigArrayMax (bb->aligns) : 0 ;
-  long int nReads = 0, nBases = 0, nErr = 0 ;
+  long int nReads = 0, nBases = 0, nErr = 0, nLong = 0 ;
   ALIGN *ap = iMax ? bigArrp (bb->aligns, 0, ALIGN) : 0 ;
   PSD *p = &(bb->runStat.p) ;
   double ln = (p->nClippedBase1 + p->nClippedBase2) / (p->nReads + .000001) ; /* average read length */
@@ -837,47 +892,37 @@ void saPilotLimits (const PP *pp, BB *bb, RUNPAR *rp, long int *nBasesp, long in
       if (! ap->read || ap->read == oldRead || ap->chain <= 0 || ap->chainScore <= 0)
 	continue ;
       oldRead = ap->read ;
-      if (ap->chainAli - bb->errCost * ap->chainErr >= m0 ||
-	  ap->chainAli >= arrayMax (arr (bb->dnas, ap->read, Array))
+      BOOL isShort = ISSHORTCLASS (ap->targetClass) ;
+      int readLength = arrayMax (arr (bb->dnas, ap->read, Array)) ;
+      if (ap->chainAli >= readLength ||
+	  ap->chainAli - bb->errCost * ap->chainErr >= (isShort ? saShortMinAli (pp, readLength, TRUE) : m0)
 	  )
 	{
 	  int mult = bb->multiplicity ? arr (bb->multiplicity, ap->read, int) : 1 ;
-	  nReads += mult ;
 	  nBases += mult * ap->chainAli ;
 	  nErr += mult * ap->chainErr ;
+	  if (! isShort)
+	    { nReads += mult ; nLong += mult * ap->chainAli ; }
 	}
     }
   *nBasesp = nBases ;
   *nErrp = nErr ;
 
-  minAli = nReads ? nBases / (2 * nReads) : ln / 2 ;
+  minAli = nReads ? nLong / (2 * nReads) : ln / 2 ;
   if (minAli > MINALIMAX)
     minAli = MINALIMAX ;
   if (minAli < m0)
     minAli = m0 ;
   rp->minAli[0] = pp->minAli > 0 ? pp->minAli : minAli ;
   rp->minScore[0] = pp->minScore > 0 ? pp->minScore : m0 ;
+  rp->minAli[1] = rp->minScore[1] = saShortMinAli (pp, ln, TRUE) ; /* only used in the reports */
 } /* saPilotLimits */
-
-/*********************************************************************/
-/* Minimal length of an alignment on a target of length ln
- *   max (12, ceil(log4(ln)) + 3)
- * A random read matches over m bases about 6*ln/4^m times, this limit keeps this number below 0.1
- */
-static int shortMinimum (long int ln)
-{
-  int m = 0 ;
-  
-  while (m < 31 && (1L << (2 * m)) < ln)
-    m++ ;
-  m += 3 ;
-  return m > SHORTREADMIN ? m : SHORTREADMIN ;
-} /* shortMinimum */
 
 /*********************************************************************/
 /* Parameters of a short-read library, i.e. micro-RNAs, the choices of the user are never modified
  *   errCost 4 : otherwise the mismatches close to the ends of a 22 bases read would be clipped
- *   minAli, minScore: the usual limits would reject all the micro-RNAs
+ *   minAli, minScore: the usual limits would reject all the micro-RNAs, here they depend on the length of each read, see saShortMinAli
+ *     the values registered here, for a 22 bases read, are only used in the reports
  */
 void saRunParShort (const PP *pp, RUNPAR *rp)
 {
@@ -887,11 +932,15 @@ void saRunParShort (const PP *pp, RUNPAR *rp)
     rp->isRna = 1 ;
   for (int i = 0 ; i < 2 ; i++)
     {
-      int m = shortMinimum (i ? pp->shortLength : pp->longLength) ;
-      rp->minAli[i] = pp->minAli > 0 ? pp->minAli : m ;
-      rp->minScore[i] = pp->minScore > 0 ? pp->minScore : m ;
+      int m = saShortMinAli (pp, 22, i ? TRUE : FALSE) ;
+      rp->minAli[i] = ! i && pp->minAli > 0 ? pp->minAli : m ;
+      rp->minScore[i] = ! i && pp->minScore > 0 ? pp->minScore : m ;
     }
-  rp->minLength = pp->userMinLength > 0 ? pp->userMinLength : rp->minAli[1] ;
+  /* the shortest read which may be aligned, if it matches exactly */
+  for (rp->minLength = SHORTREADMIN ; rp->minLength < saShortMinAli (pp, rp->minLength, TRUE) ; )
+    rp->minLength++ ;
+  if (pp->userMinLength > 0)
+    rp->minLength = pp->userMinLength ;
   if (rp->minLength < SHORTSEEDLENGTH)
     rp->minLength = SHORTSEEDLENGTH ;
 } /* saRunParShort */

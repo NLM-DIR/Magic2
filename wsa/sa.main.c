@@ -1737,9 +1737,10 @@ void saUsage (char *message, int argc, const char **argv)
 	       "//     Drop reads shorter than this limit\n"
 	       "//     A value smaller than the seed length is raised to the seed length\n"
 	       "//     except in a short-read library, where the default is 12 if the short targets do not exceed 0.25 Mb\n"
-	       "// --minEntropy  <int> : [default 5]\n"
-	       "//     Drop reads withg base-4 entropy shorter than this limit\n"
-	       "//     A read with entropy above half its length is never dropped\n"
+	       "// --minEntropy  <int> : [default: minAli/2] minimal base-4 entropy of a read and of its aligned part\n"
+	       "//     The unit is one base: in 22 bases, a random sequence has an entropy of about 18, (AC)n of 5, a polyA of 0\n"
+	       "//     A sequence with entropy above half the length of the read is never dropped\n"
+	       "//     The value 0 disables this filter\n"
 	       "// REQUEST\n"
 	       "// --RNA | --DNA : [optional] the code automatically distinguises RNA from DNA\n"
 	       "//     By setting one of these option, you impose the alignment mode, otherwise you let the code choose\n"
@@ -1747,12 +1748,15 @@ void saUsage (char *message, int argc, const char **argv)
 	       "// --align : [default] Extend the seed alignments hopefully to full read length\n"
 	       "// --do_not_align : do not align, just test the validity of the index directory\n"
 	       "//     The score s is computed as s = #aligned bases - errCost * #errors\n"
-	       "//   --minAli <int> : minimal length of the alignment, unless the whole read is aligned\n"
+	       "//   --minAli <int> : minimal length of the alignment on the long targets, unless the whole read is aligned\n"
 	       "//       [default: half the average aligned length of the first reads of the run, at most 30]\n"
-	       "//   --minScore <int> : minimal score of the alignment\n"
+	       "//   --minScore <int> : minimal score of the alignment on the long targets\n"
 	       "//       [default: the length of a match not expected by chance, i.e. 19 for a bacteria, 23 in human]\n"
-	       "//     In a short-read library, the default of minAli and minScore depends on the length ln of the targets:\n"
-	       "//       3 + log4(ln), at least 12, i.e. 12 for the human micro-RNAs, 19 for the human genome\n"
+	       "//       In a short-read library, both defaults are the length of a match not expected by chance,\n"
+	       "//       given the length of the read and of the targets, i.e. 21 for a 22 bases read in human\n"
+	       "//   --shortMinAli <int> : minimal length and minimal score of the alignment on the short targets, class [a-z]\n"
+	       "//       [default: computed as above from the cumulated length of the short targets, i.e. 15 for a 22 bases read\n"
+	       "//        on 0.25 Mb of short targets. We recommend not to modify it]\n"
 	       "//   --errCost <int> : [default 4 or 8, selected from the first reads of the run] cost of substitition, or short indel up to 3 bases\n"
 	       "//   --errMax <int> : [default NA] maximal number of mismatches in any (partial) alignment\n"
 	       "//   --errRateMax <int> : [default 12] maximal percentage of mismatches in any (partial) alignment\n"
@@ -2481,6 +2485,8 @@ int main (int argc, const char *argv[])
   getCmdLineInt (&argc, argv, "--minScore", &(p.minScore)) ;
   getCmdLineInt (&argc, argv, "--minAli", &(p.minAli)) ;
   getCmdLineInt (&argc, argv, "--minAliPerCent", &(p.minAliPerCent)) ;
+  if (getCmdLineInt (&argc, argv, "--shortMinAli", &(p.shortMinAli)) && p.shortMinAli < SHORTREADMIN)
+    messcrash ("\n parameter --shortMinAli %d must be at least %d, sorry\n", p.shortMinAli, SHORTREADMIN) ;
   getCmdLineInt (&argc, argv, "--errRateMax", &(p.errRateMax)) ;
   getCmdLineInt (&argc, argv, "--maxTargetRepeats", &p.maxTargetRepeats) ;
   getCmdLineInt (&argc, argv, "--jump5read1", &(p.jump5read1)) ;
@@ -2679,9 +2685,11 @@ int main (int argc, const char *argv[])
       if (! p.bbG.cwsN[0] && ! p.bbG.gpu_idx)
 	messcrash ("matchSeeds received no target words") ;
       saGffBinaryParser (&p) ;
+      p.targetClasses = halloc (arrayMax (p.bbG.dnas) + 1, p.h) ;
       for (int ii = 1 ; ii < arrayMax (p.bbG.dnas) ; ii++)
-	{ /* cumulated lengths of the long and short targets */
+	{ /* class of each target, cumulated lengths of the long and short targets */
 	  Array dna = arr (p.bbG.dnas, ii, Array) ;
+	  p.targetClasses[ii] = *(const unsigned char *) dictName (p.bbG.dict, ii) ;
 	  if (ii < p.bbG.lastBigSeq)
 	    p.longLength += dna ? arrayMax (dna) : 0 ;
 	  else
