@@ -1874,7 +1874,7 @@ static void qcPairPercent  (QC *qc, RC *rc)
 
 /*************************************************************************************/
 /* template for a future chapter */
-static void qcInsertSize (QC *qc, RC *rc, BOOL isAli)
+static void qcInsertSizeDo (QC *qc, RC *rc, BOOL isAli)
 {
   AC_HANDLE h = ac_new_handle () ;
   TT *ti, tts[] = {

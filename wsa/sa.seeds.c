@@ -410,7 +410,7 @@ void saCodeShortSeeds (const PP *pp, BB *bb)
 
 /**************************************************************/
 /* The pilot block is coded and aligned before we know the adaptors and the nature of the run
- * If it is a short-read library, the pilot block must be coded again
+ * If an adaptor was found, or if this is a short-read library, the pilot block must be coded again
  * But when a block is coded, its reads are clipped, the reads which are too short are dropped, and the identical reads are merged
  * To be able to restore the original reads
  *   saPilotSave registers their lengths, before the block is coded
@@ -782,8 +782,7 @@ BOOL saCodeSequenceSeeds (const PP *pp, BB *bb, int step)
 	    bb->runStat.p.NATGC[natgc[(int)*cp]]+=mult ;
 	  
 	  
-	  if (bb->lane > 1)
-	    array (bb->runStat.p.clippedLengthDistribution, iMax, long int) += mult ;
+	  array (bb->runStat.p.clippedLengthDistribution, iMax, long int) += mult ; /* the pilot block, if clipped, is coded again */
 	  
 	  if (iMax < minLength) 
 	    {

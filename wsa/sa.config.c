@@ -458,6 +458,7 @@ static void saConfigRunPar (PP *pp, Array runOpts)
 	saSlInit (pp) ;
       up->errCost = pp->errCost ;
       up->minAli[0] = pp->minAli > 0 ? pp->minAli : 0 ;
+      up->minScore[0] = pp->minScore > 0 ? pp->minScore : 0 ;
       up->userAdaptors = (a1 || a2) ? TRUE : FALSE ;
       /* we expect adaptor 1 to be the top strand exit adaptor of read 1, as exported by our adaptor profile
        *           adaptor 2 to be the minus strand exit adaptor of read 2, as exported by our adaptor profile
@@ -801,6 +802,62 @@ void saRunParPublish (BB *bb, RUNPAR *rp)
   bb->isPilot = FALSE ;
   pthread_mutex_unlock (&runParMutex) ;
 } /* saRunParPublish */
+
+/*********************************************************************/
+/* Limits of an ordinary library, chosen by the pilot block, the choices of the user are never modified
+ *   In the pilot block, any alignment as long as a seed is accepted, because we do not yet know the nature of the library.
+ *   A read foreign to the targets often has such a match by chance. If they were counted, a library with many foreign reads
+ *   would have a very low average aligned length, hence a very low minAli, which would accept these matches in the whole run
+ *
+ *   A read of length ln has about 2 * ln * targetLength / 4^m chance matches of length m
+ *   Let m0 be the smallest length such that this number is below CHANCEMAX, say 19 for a bacteria, 23 in human if ln = 100
+ *   An alignment is significant if it covers the whole read, or if its score, without the class bonus, is at least m0
+ *
+ * minScore : m0
+ * minAli   : half the average length of the significant alignments, at least m0, at most MINALIMAX
+ * *nBasesp, *nErrp : number of bases and errors in the significant alignments
+ */
+#define CHANCEMAX 0.01
+#define MINALIMAX 30
+void saPilotLimits (const PP *pp, BB *bb, RUNPAR *rp, long int *nBasesp, long int *nErrp)
+{
+  long int ii, iMax = bb->aligns ? bigArrayMax (bb->aligns) : 0 ;
+  long int nReads = 0, nBases = 0, nErr = 0 ;
+  ALIGN *ap = iMax ? bigArrp (bb->aligns, 0, ALIGN) : 0 ;
+  PSD *p = &(bb->runStat.p) ;
+  double ln = (p->nClippedBase1 + p->nClippedBase2) / (p->nReads + .000001) ; /* average read length */
+  double z = 2 * ln * (pp->longLength + pp->shortLength) / CHANCEMAX ;
+  int m0 = 0, minAli, oldRead = 0 ;
+
+  while (z > 1) { z /= 4 ; m0++ ; }
+  if (m0 < pp->seedLength)
+    m0 = pp->seedLength ;
+  for (ii = 0 ; ii < iMax ; ii++, ap++)
+    { /* the alignments of a read are consecutive, count each read once */
+      if (! ap->read || ap->read == oldRead || ap->chain <= 0 || ap->chainScore <= 0)
+	continue ;
+      oldRead = ap->read ;
+      if (ap->chainAli - bb->errCost * ap->chainErr >= m0 ||
+	  ap->chainAli >= arrayMax (arr (bb->dnas, ap->read, Array))
+	  )
+	{
+	  int mult = bb->multiplicity ? arr (bb->multiplicity, ap->read, int) : 1 ;
+	  nReads += mult ;
+	  nBases += mult * ap->chainAli ;
+	  nErr += mult * ap->chainErr ;
+	}
+    }
+  *nBasesp = nBases ;
+  *nErrp = nErr ;
+
+  minAli = nReads ? nBases / (2 * nReads) : ln / 2 ;
+  if (minAli > MINALIMAX)
+    minAli = MINALIMAX ;
+  if (minAli < m0)
+    minAli = m0 ;
+  rp->minAli[0] = pp->minAli > 0 ? pp->minAli : minAli ;
+  rp->minScore[0] = pp->minScore > 0 ? pp->minScore : m0 ;
+} /* saPilotLimits */
 
 /*********************************************************************/
 /* Minimal length of an alignment on a target of length ln

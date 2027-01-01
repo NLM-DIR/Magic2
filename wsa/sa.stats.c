@@ -885,6 +885,10 @@ void saRunStatExport (const PP *pp, int run, GeneCounts gcs)
 		   , runNam
 		   , rp.minAli[0]
 		   ) ;
+	  aceOutf (ao, "%s\tminScore\ti\t%d\n"
+		   , runNam
+		   , rp.minScore[0]
+		   ) ;
 	  if (rp.shortMode) /* short-read library, see saRunParShort */
 	    aceOutf (ao, "%s\tShort_read_library_minAli_on_short_targets\ti\t%d\n"
 		     , runNam

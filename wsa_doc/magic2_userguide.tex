@@ -730,8 +730,20 @@ GTF or GFF file to the next.
 \begin{itemize}
 \item Any lower-case letter may be used.  Each letter is counted as a
   separate class in the quality-control metrics.
-\item Each sequence is reported in the gene counts under its own name, the
-  first word of its FASTA header.
+\item The reads are counted for each sequence, under its own name, the
+  first word of its FASTA header (Section~\ref{sec:shortCounts}).
+\item The names must be unique within a class.  Upper and lower-case letters
+  are distinguished, so \code{hsa-mir-21} and \code{hsa-miR-21} may be in the
+  same file.
+\item If you declare both the mature micro-RNAs and their precursors, use two
+  letters, and give a larger bonus to the mature sequences
+  (Section~\ref{sec:bonus}):
+\begin{lstlisting}
+m	miRNA.mature.fasta.gz	bonus=2
+p	miRNA.precursor.fasta.gz
+\end{lstlisting}
+  Otherwise a mature micro-RNA matches its precursor equally well, and
+  nearly all its reads are attributed to the precursor.
 \item Sequences may be written with T or with U.
 \item Use a file limited to your species.  Public collections often mix all
   species in a single file.
@@ -937,6 +949,10 @@ targets, it switches to the short-read mode:
   exported (Section~\ref{sec:unaligned}).
 \end{itemize}
 
+The adaptor is recognised from the reads that align on a target.  If nearly
+nothing aligns, provide it with \code{--adaptor1}, otherwise the reads would
+not look short.
+
 \begin{notebox}
 \textbf{Note:} When identical reads are merged, their original names are
 lost.  The new name, for example \code{zz.3.125\#4}, gives the block number and
@@ -991,6 +1007,11 @@ path, asking for \code{--bam} will revert to SAM format.
 Magic2 reports all introns observed in the alignment, classified as
 \emph{known} (present in the \code{A} annotation used during index
 construction) or \emph{novel}.
+
+An intron is only accepted if the exon on each side brings at least 8 new
+bases to the alignment of the read.  Otherwise a chance match would often add
+one or two bases at the end of a read, at the price of a false intron.  This
+limit does not apply to the known introns.
 
 Output is in the \textbf{tag-sample format (TSF)}, a compact
 tab-separated format in which each line records the support of a given intron in a given run.
@@ -1066,39 +1087,64 @@ A preliminary expression index is computed by subtracting the
 contribution of super-expressed genes (those capturing $>$1\% of all
 counts), which would otherwise distort comparisons.
 
-\textbf{Short targets:}
-Each sequence declared with a lower-case code has its own line in the
-table, giving the number of reads assigned to it.  A read matching several
-short sequences equally well, for example several copies of the same
-micro-RNA, is shared between them in proportion to their unambiguous
-reads, or equally if they have none.  In the totals of the run, each read
-is counted once, however many targets it matches.
-
-If the same micro-RNA is also a gene of the annotation file, it appears on
-two lines.  The line of the short target holds the reads of the micro-RNA
-itself; the line of the gene holds only the reads that align better on the
-genome, for example because they extend beyond the micro-RNA.
-
 Counts are exported in TSF format and can be merged across runs with
 the same utility used for intron tables. The merged file contains
 all the counts necessary to study differential expression.
+
+\subsection{Short target counts}
+\label{sec:shortCounts}
+
+If the index contains short targets (Section~\ref{sec:shortTargets}), the
+number of reads aligned on each of them is always exported, in the file
+\textit{run}\code{.shortCounts.tsf}:
+\begin{lstlisting}
+#Short_target  Run  Format  Class  Length  Reads     Unambiguous_reads  Antisense_reads
+hsa-miR-1-5p   r    tifif   m      22      32935.00  32935              1.00
+\end{lstlisting}
+
+The reads are counted directly, whereas the gene counts are measured in
+bases, which is why the two tables are separate.
+
+A read matching several short sequences equally well, for example several
+copies of the same micro-RNA, is shared between them in proportion to their
+unambiguous reads, or equally if they have none.  In the totals of the run,
+each read is counted once, however many targets it matches.
+
+The column \code{Reads} counts the reads aligned on the expected strand, and
+the last column those aligned on the other strand.  The strand of the library is given
+by its introns, as for the genes.  A micro-RNA library has none, so the same
+limits are applied to the reads aligned on the short targets.  If the library
+is unstranded, the reads of both strands are added.
+
+If the same micro-RNA is also a gene of the annotation file, the short target
+holds the reads of the micro-RNA itself, and the gene holds only the reads
+that align better on the genome, for example because they extend beyond the
+micro-RNA.
 
 \subsection{Frequent unaligned short reads}
 \label{sec:unaligned}
 
 In a short-read library, some sequences are read many times and yet do not
 align on any target.  Most pipelines discard them silently.  Magic2 exports
-them, without their adaptor, in the file \code{unaligned.fastc}, the most
-frequent first.  They may be heavily edited micro-RNAs, sequences absent
-from the reference, or contaminants, and are worth examining.
+them, without their adaptor, in the file \textit{run}\code{.unaligned.tc}.
+They may be heavily edited micro-RNAs, sequences absent from the reference, or
+contaminants, and are worth examining.
 
-By default, a sequence is exported if it was read at least 100 times in the
-run.  Use \code{--minUnaligned} to choose another limit.
-
-The file is in FASTC format (Section~\ref{sec:fastc}) and can be given
-directly to Magic2, for example to search another index:
+Each line gives a sequence and the number of times it was read in the run,
+separated by a tab, the most frequent first:
 \begin{lstlisting}
-magic2 -x IDX.other -i out/unaligned.fastc -o out_other
+agcaacctacgcctgagtaacg	61998
+tccctactaacgggtagaacat	15677
+\end{lstlisting}
+
+At most 10{,}000 sequences are exported.  The list stops earlier if the count
+is more than 1{,}000 times lower than the count of the first sequence.
+
+To search these sequences in another index, convert the file into the FASTC
+format (Section~\ref{sec:fastc}):
+\begin{lstlisting}
+awk '{print ">s" NR "#" $2; print $1}' out/r.unaligned.tc > r.unaligned.fastc
+magic2 -x IDX.other -i r.unaligned.fastc -o out_other
 \end{lstlisting}
 
 \subsection{Coverage plots}
@@ -1339,8 +1385,6 @@ magic2 -x IDX -i reads.fastq.gz -o /tmp/magic2_test/
 \code{--wiggle\_ends} & ---           & off      & Export transcription-start/end coverage tracks. \\
 \code{--wiggle\_step} & \textit{int}  & 10       & Coverage plot resolution in bases. \\
 \code{--keepReadNames} & ---          & off      & Do not merge identical short reads; keep their names. \\
-\code{--minUnaligned} & \textit{int}  & 100      & Short-read mode: minimal number of copies, in the run,
-                                                    of the sequences exported in \code{unaligned.fastc}. \\
 \bottomrule
 \end{longtable}
 \end{center}
@@ -1399,7 +1443,11 @@ printf 'm\tmiRNA.fasta.gz\n' >> human.tConfig
 magic2 --createIndex IDX.T2T -T human.tConfig
 
 # Align: the short-read mode is automatic
-magic2 -x IDX.T2T --srr SRR1234 -o mirna_out --genes
+magic2 -x IDX.T2T --srr SRR1234 -r SRR1234 -o mirna_out --genes
+
+# In addition to the usual files, the output directory will contain:
+#   SRR1234.shortCounts.tsf  -- number of reads per micro-RNA
+#   SRR1234.unaligned.tc     -- the most frequent unaligned sequences
 \end{lstlisting}
 
 \subsection{Parallel processing of multiple SRA runs}
@@ -1470,10 +1518,11 @@ SRA download stalls or times out
     before aligning. \\[4pt]
 
 Chromosome names don't match between genome and GTF
-  & This is a fatal error reported during index creation.
-    Ensure that the chromosome identifiers in your FASTA \code{G} file
-    exactly match those in the \code{A} annotation file (including
-    \code{chr} prefix vs.\ no prefix). \\[4pt]
+  & Each unknown name is reported once during index creation and its lines are
+    ignored, so an annotation file may contain additional chromosomes, for
+    example the variants.  If all the names are unknown, for example \code{1}
+    versus \code{chr1}, the index is created but contains no gene.  Upper and
+    lower-case letters are not distinguished in these names. \\[4pt]
 
 BAM file not produced despite \code{--bam} flag
 & To transform a SAM output into a BAM output, Magic2 invokes 'samtools'.

@@ -14,6 +14,7 @@
 /* #define ARRAY_CHECK */
 
 #include "sa.h"
+#define MINNEWEXON 8  /* minimal number of new bases on each side of a novel intron */
 #define MAXJUMP 3
 #define MAXJUMP2 8
 
@@ -1598,7 +1599,7 @@ static void alignAdjustIntrons (const PP *pp, BB *bb, Array bestAp, Array aa, Ar
 /**************************************************************/
 /**************************************************************/
 /* create the spliced image of the read on the genome, fixing the introns and gaps */
-static Array alignAdjustExonChainImage (const PP *pp, BB *bb, KEYSET ks, Array bestAp, Array aa, int myRead, Array dnaShort, Array dnaG, int nAli, ALIGN *zp, AC_HANDLE h0)
+static Array alignAdjustExonChainImage (const PP *pp, BB *bb, KEYSET ks, Array bestAp, Array aa, int myRead, Array dnaG, int nAli, ALIGN *zp, AC_HANDLE h0)
 {
   AC_HANDLE h = ac_new_handle () ;
   Array dnaI = 0 ;
@@ -1706,13 +1707,7 @@ static Array alignAdjustExonChainImage (const PP *pp, BB *bb, KEYSET ks, Array b
       memcpy (cp, cq, k) ;
     }
   arrayMax (dnaI) = jj + k ;  /* also if k == 0, otherwise the alignment would extend one base beyond the end of the target */
-  cp = arrp (dnaShort, up->x1 - 1, char) ;
-  cq = arrp (dnaI, 0,  char) ;
-  for (k = 8 ; k >= 0 ; k--)
-    if (up->a1 + k < up->a2 && cp[k] != cq[k])
-      break ;
-  if (k >= 0)
-    { zp->a1 += k + 2 ; zp->x1 += k + 2 ; }
+  /* do not clip here the first errors of the read: the caller applies alignClipErrorLeft, which takes errCost into account */
   ac_free (h) ;
   return dnaI ;
 } /* alignAdjustExonChainImage */
@@ -1725,7 +1720,7 @@ static void alignAdjustExonChainDo (const PP *pp, BB *bb, Array bestAp, Array aa
   ALIGN zp ;
   KEYSET ks = keySetHandleCreate (h) ;
   Array original = arrayHandleCopy (aa, h) ;
-  Array dnaI = alignAdjustExonChainImage (pp, bb, ks, bestAp, aa, myRead, dna, dnaG, nAli, &zp, h) ;
+  Array dnaI = alignAdjustExonChainImage (pp, bb, ks, bestAp, aa, myRead, dnaG, nAli, &zp, h) ;
   /* realign */
   /* align the read on the genomic image of the transcript */
   int x1 = zp.x1 ;
@@ -2474,6 +2469,14 @@ static void alignSelectBestDynamicPath (const PP *pp, BB *bb, Array aaa, Array a
 	      )
 	    {
 	      int dx = vp->x2 - x1 + 1 > 0 ? vp->x2 - x1 + 1 : 0 ;
+	      int intron = (a1 - x1) - (vp->a2 - vp->x2) ;
+	      /* A chance match overlapping the end of an exon could gain a few bases via a false intron,
+	       * hence each side of an intron must bring at least MINNEWEXON new bases, unless this is a known intron
+	       */
+	      if (intron >= 20 && up->mateA1 == 0 && ! up->acceptor && ! vp->donor &&
+		  (up->ali - dx < MINNEWEXON || vp->chainAli - dx < MINNEWEXON)
+		  )
+		continue ;
 	      if (vp->chainScore - dx > bestPreviousScore)
 		{
 		  bestPreviousScore = vp->chainScore - dx ;
@@ -2699,11 +2702,13 @@ static void alignSelectBestDynamicPath (const PP *pp, BB *bb, Array aaa, Array a
 	  if (chainAli > dnaLn)
 	    chainAli = dnaLn ;
 
-	  /* filter, in a short-read library the limits depend on the length of the target and the bonus does not count */
-	  int isShort = ISSHORTCLASS (tc) ? 1 : 0 ;
-	  if ((! bb->shortMode && chainScore < pp->minScore) ||
+	  /* filter, the bonus does not count, in a short-read library the limits depend on the length of the target */
+	  int isShort = bb->shortMode && ISSHORTCLASS (tc) ? 1 : 0 ;
+	  int minScore = bb->minScore[isShort] ;
+	  if (! bb->shortMode && pp->minScore <= 0 && minScore > dnaLn - errCost)
+	    minScore = dnaLn - errCost ;  /* by default, accept one error in a short read which is completely aligned */
+	  if (chainScore - pp->bonus[tc] * bb->errCost < minScore ||
 	      (! bb->shortMode && chainAli < dnaLn && chainAli < bb->runStat.p.minAli) ||
-	      (bb->shortMode && chainScore - pp->bonus[tc] * bb->errCost < bb->minScore[isShort]) ||
 	      (bb->shortMode && chainAli < bb->minAli[isShort]) ||
 	      chainErr > pp->errMax ||
 	      100 * chainAli < pp->minAliPerCent * dnaLn ||
@@ -3443,7 +3448,6 @@ static void alignDoOneRead (const PP *pp, BB *bb
     {
       int read = hit->read ;
       int chrom = ((hit->chrom >> 2)<<1) | (hit->chrom & 0x1)  ;
-      BOOL isShortTarget = hit->chrom & CW_SHORT ;
       BOOL isDown = TRUE ;
       BOOL isDown2 = TRUE ;
       BOOL isIntron = ((hit->x1  >> NTARGETREPEATBITS )  & 0x7) ? TRUE : FALSE ;
@@ -3539,9 +3543,11 @@ static void alignDoOneRead (const PP *pp, BB *bb
 	{
 	  chromOld = 0 ;
 	  int a0 = a1, x0 = x1 ;
-	  int myMinAli = (isShortTarget || (hit->chrom & CW_STRAND)) ? 9 : 22 ; /* 9 on the minus strand of the long targets, as before 2026_12_31 */
-	  if (bb->shortMode && ! isShortTarget)
-	    myMinAli = bb->minAli[0] ;
+	  /* The seeds are exact, 9 bases on the short targets, 16 to 19 otherwise, so we do not impose a longer exon here,
+	   * a limit of 22 would lose most exons shorter than 22 bases.
+	   * The limits on the whole chain are applied in alignSelectBestDynamicPath
+	   */
+	  int myMinAli = SHORTSEEDLENGTH ;
 	  if (debug) fprintf (stderr, "Hit %ld\tr=%d\t%d\t%d\tc=%d\t%d\t%d\tbefore align\t%s\t%u lane=%d r=%s\n"
 				   , ii, read, x1, x2, chrom, a1, a2, dictName (pp->bbG.dict, chrom >> 1), hit->a1, bb->lane, dictName (bb->dict, read >> 1))  ;
 	  if (alignExtendHit (dna, dnaG1, dnaGR1, err, TRUE, chromLength, &a1, &a2, &x1, &x2, errCost, DA, errMax, myMinAli, maxJump))
@@ -3890,6 +3896,7 @@ void saAlignDo (const PP *pp, BB *bb)
   if (rp.minAli[0] <= 0)
     rp.minAli[0] = pp->seedLength ;
   adaptors = rp.adaptors ;
+  const ADAPTORS codingAdaptors = rp.adaptors ; /* already clipped in this block, see saCodeSequenceSeeds */
   bb->isRna = rp.isRna ;   /* in pilot block, defaults to 0=RNA */
   bb->isWorm = rp.isWorm ;
   bb->errCost = rp.errCost ;
@@ -4104,12 +4111,15 @@ void saAlignDo (const PP *pp, BB *bb)
        *   pass 0 uses the defaults, it estimates the error rate, the nature of the run and the adaptors
        *   if errCost or isRna is modified, the estimations are repeated once using the new values
        *   then all the parameters are published in a single step and never modified
-       *   finally, the pilot block is aligned again, so that it uses the same parameters as all the other blocks
+       *   finally, if bb->redoPilot is set, wholeWork codes and aligns the pilot block again,
+       *     so that its reads are clipped and aligned with the same parameters as all the other blocks
        * The choices of the user are never modified
        */
       RUNPAR rq = rp ;
-      long int nErr = bb->runStat.nErr ;
-      long int baseAligned = bb->aliDx ;
+      long int nErr = 0, baseAligned = 0 ;
+      RUNPAR rLimits = rp ;
+
+      saPilotLimits (pp, bb, &rLimits, &baseAligned, &nErr) ; /* only consider the significant alignments */
       long int iSupport = bb->runStat.gt_ag_Support + bb->runStat.ct_ac_Support ;
 
       /* guess RNA/DNA on the concept that 4000 aligned bases should give us one intron support */
@@ -4125,39 +4135,31 @@ void saAlignDo (const PP *pp, BB *bb)
 	}
       redo = (rq.errCost != rp.errCost || (rq.isRna < 0) != (rp.isRna < 0)) ? TRUE : FALSE ;
       if (saIsShortRun (pp, bb, &(rq.adaptors)))
-	{ /* release the other blocks, then wholeWork codes and aligns the pilot block again */
+	{
 	  saRunParShort (pp, &rq) ;
-	  saRunParPublish (bb, &rq) ;
-	  bb->shortMode = TRUE ;
+	  saRunParPublish (bb, &rq) ; /* release the other blocks */
+	  bb->redoPilot = TRUE ;
 	  redo = FALSE ;
 	}
       else if (! redo || pass > 0)
 	{
-	  if (pp->minAli > 0)
-	    rq.minAli[0] = pp->minAli ;
-	  else
-	    {
-	      int minAli = bb->nAli ? (bb->runStat.nBaseAligned1 + bb->runStat.nBaseAligned2) / (bb->nAli) : 0 ;
-	      minAli /= 2 ;
-	      if (minAli < pp->seedLength)
-		minAli = pp->seedLength ;
-	      if (minAli > 30)
-		minAli = 30 ;
-	      rq.minAli[0] = minAli ;
-	    }
+	  rq.minAli[0] = rLimits.minAli[0] ;
+	  rq.minScore[0] = rLimits.minScore[0] ;
 	  saRunParPublish (bb, &rq) ; /* release the other blocks */
-	  if (rq.minAli[0] != rp.minAli[0] || memcmp (&(rq.adaptors), &(rp.adaptors), sizeof (ADAPTORS)))
-	    redo = TRUE ;
+	  if (redo ||
+	      rq.minAli[0] != rp.minAli[0] || rq.minScore[0] != rp.minScore[0] || memcmp (&(rq.adaptors), &codingAdaptors, sizeof (ADAPTORS)))
+	    bb->redoPilot = TRUE ;
+	  redo = FALSE ;
 	}
       char tBuf[25], bufS[64] ;
       sprintf (bufS, ", short-read library, minAli=%d on the short targets", rq.minAli[1]) ;
-      fprintf (stderr, "PILOT %s run %s lane %d pass %d aligned bases %ld errors %ld intron supports %ld : isRna=%d errCost=%d minAli=%d%s%s\n"
+      fprintf (stderr, "PILOT %s run %s lane %d pass %d aligned bases %ld errors %ld intron supports %ld : isRna=%d errCost=%d minAli=%d minScore=%d%s%s\n"
 	       , timeBufShowNow (tBuf)
 	       , dictName (pp->runDict, bb->run), bb->lane, pass
 	       , baseAligned, nErr, iSupport 
-	       , rq.isRna, rq.errCost, rq.minAli[0]
+	       , rq.isRna, rq.errCost, rq.minAli[0], rq.minScore[0]
 	       , rq.shortMode ? bufS : ""
-	       , redo ? " REDO" : ""
+	       , redo || bb->redoPilot ? " REDO" : ""
 	       ) ;
       rp = rq ;
       adaptors = rp.adaptors ;

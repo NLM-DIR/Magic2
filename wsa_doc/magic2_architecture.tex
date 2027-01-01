@@ -301,8 +301,9 @@ In practice one block of 3\,Mb is sufficient for a high-quality run.
 All inferred parameters are then published in a single step, frozen,
 and used by all the blocks of the run.
 They are the nature of the library (RNA or DNA), \texttt{errCost}, which is
-raised from 4 to 8 if the error rate is below 1\,\%, the minimal length of an
-alignment, and the adaptors.
+raised from 4 to 8 if the error rate is below 1\,\%, the minimal length and
+the minimal score of an alignment (Section~\ref{sec:pilot_limits}), and the
+adaptors.
 A parameter imposed by the user, on the command line or in column 3 of
 the run manifest, is never modified.
 
@@ -323,6 +324,41 @@ parsers nor on the number of agents.
 It also excludes any deadlock: when an agent waits for the parameters of a
 run, the pilot block of this run has already been given to the aligners.
 
+\subsection{Minimal length and minimal score}
+\label{sec:pilot_limits}
+
+The minimal length of an alignment, \texttt{minAli}, is half of the average
+aligned length measured in the pilot block.
+This average must not include the matches due to chance.
+In the pilot block any alignment as long as a seed is accepted, since the
+nature of the library is not yet known, and a read foreign to the targets
+often has such a match.
+If most reads are foreign, the average falls to the length of a seed, and all
+these false matches would then be accepted in the whole run.
+
+A read of length $\ell$ has about $2\,\ell\,T/4^m$ matches of $m$ bases by
+chance on targets of total length $T$.
+Let $m_0$ be the smallest length for which this number is below 0.01.
+For 100-base reads, $m_0$ is 19 for a bacterial genome and 23 in human.
+An alignment is significant if its score, before any bonus, is at least
+$m_0$, or if it covers the whole read.
+Only the significant alignments contribute to the average aligned length, to
+the error rate, and to the choice between RNA and DNA.
+The limits are then:
+\begin{itemize}
+  \item \texttt{minScore} $= m_0$.
+        In a read shorter than $m_0+\texttt{errCost}$, one error is accepted if
+        the whole read is aligned.
+  \item \texttt{minAli} is half of the average aligned length, at least $m_0$
+        and at most 30.
+        It does not apply if the whole read is aligned.
+\end{itemize}
+
+In a simulation where 95\,\% of the 100-base reads are random sequences, 58\,\%
+of these were aligned by chance on a 60\,Mb genome when all the alignments
+were included in the average, and 0.06\,\% with this rule, without any loss of
+the true reads.
+
 \subsection{Reprocessing and zero read loss}
 \label{sec:pilot_reprocess}
 
@@ -331,7 +367,8 @@ example, before the adaptors are known).
 If \texttt{errCost} or the nature of the library changes, the estimation is
 repeated once with the new values.
 Then, if any parameter was modified, the pilot block is silently reprocessed
-from scratch with the final parameters, and only these last results, alignments
+from scratch with the final parameters, including the clipping of the adaptors
+and the coding of the seeds, and only these last results, alignments
 and statistics, are committed.
 All other blocks proceed directly with the final parameters.
 No reads are discarded or excluded from the output: the pilot phase
@@ -1098,6 +1135,21 @@ Section~\ref{sec:adjust_introns}).
 A new single-exon path is also started at each exon, so that
 paths beginning at any position are considered.
 
+\paragraph{Minimal contribution of an exon.}
+A seed is exact, hence an exon as short as a seed, 16 or 18 bases, is a valid
+candidate, and no minimal exon length is imposed.
+A chance match is recognised by its contribution.
+When a read has an error close to its end, a random seed located within
+\texttt{maxIntron} often overlaps the true exon and extends it by one or two
+bases, and would be accepted as a new exon since the total score increases.
+A true exon brings nearly all its bases.
+A gap of 20 bases or more is therefore accepted only if the fragments on each
+side bring at least 8 bases not covered by the other, unless the intron is
+known from the annotation.
+In a simulation without annotation, with exons of 16 to 21 bases, imposing a
+length of 22 bases finds 6\,\% of these exons, whereas this rule finds
+63\,\%, with a similar number of false exons.
+
 \paragraph{Pruning --- optimality in a DAG.}
 The candidate set naturally forms a directed acyclic graph (DAG):
 multiple paths can converge on the same exon from different
@@ -1485,9 +1537,10 @@ multi-mapping output for that pair.
 For single-end libraries there are no pair scores; the best
 individual score (or all tied-best scores) is retained.
 
-Reads or pairs whose best score falls below \texttt{minScore}=30
-or whose aligned length is below \texttt{minAli}=30 are discarded.
-In short-read mode, both limits are lower and depend on the length of the
+Reads or pairs whose best score falls below \texttt{minScore}
+or whose aligned length is below \texttt{minAli} are discarded.
+Both limits are chosen by the pilot block (Section~\ref{sec:pilot_limits}).
+In short-read mode, they are lower and depend on the length of the
 target (Section~\ref{sec:short_minimum}).
 
 \subsection{Long-read rafias}
@@ -1720,7 +1773,15 @@ code (Section~\ref{sec:target}).
 All the targets, long and short, are indexed together with the standard
 seeds.
 The short targets are then indexed a second time, with 9-mers taken at
-every position ($p=1$), in a single additional table.
+every position ($p=1$), in a single additional table,
+\texttt{cwsShort.sortali}.
+The homopolymers and the repeated dimers are skipped.
+A repeated 9-mer is never masked, but only its first 81 copies are kept.
+
+The long targets are always parsed first, whatever their order in the
+configuration file.
+A single index, \texttt{lastBigSeq}, therefore separates the two sets, and no
+coverage plot is allocated for the short targets.
 
 The cumulated length of the short targets is measured before any index is
 built, and exceeding 8\,Mb is a fatal error.
@@ -1755,6 +1816,14 @@ The two lists of glue points are merged, sorted by read, and processed
 together by the machinery of Section~\ref{sec:align}.
 A target found through both indexes is a single target, and is counted
 once.
+A bit of the seed identifier (\texttt{CW\_SHORT}) flags the short targets in
+both tables, and the reads only in the 9-mer table, so the length of the seed
+is known for each glue point.
+
+The 9-mers are taken at every position, and would outnumber the 16-mers or
+18-mers of the genome.
+They receive the minimal weight when the candidate targets are selected, so
+that a longer alignment on the genome is not discarded at this stage.
 The scoring is the same for all targets, with two settings:
 \begin{itemize}
   \item \texttt{errCost} is always 4.
@@ -1775,8 +1844,9 @@ The scoring is the same for all targets, with two settings:
 
 Two separate limits apply to every alignment: \texttt{minAli} on the aligned
 length, and \texttt{minScore} on the score before any bonus.
-In an ordinary library both are 30, which leaves few false positives on the
-human genome but would reject every micro-RNA.
+In an ordinary library they are usually 30 and 23 on the human genome
+(Section~\ref{sec:pilot_limits}), which leaves few false positives but would
+reject every micro-RNA.
 In short-read mode, both are derived from the length $T$ of the indexed
 target.
 
@@ -1820,10 +1890,12 @@ which disables merging.
 
 Some sequences are read many times but align nowhere: edited micro-RNAs,
 contaminants, or RNAs absent from the reference.
-They are exported in \texttt{unaligned.fastc} if their count in the run
-reaches 100, a limit that can be changed with \texttt{--minUnaligned}.
+The most frequent are exported in the file \texttt{.unaligned.tc} of the run,
+with one sequence and its count per line, sorted by decreasing count.
+The list is limited to 10{,}000 sequences, and stops if the count falls below
+one thousandth of the top count.
 
-The limit must apply to the whole run, not to each block.
+These limits must apply to the whole run, not to each block.
 A sequence present at 20 copies per million is expected about once in a
 block of 60{,}000 reads, and would never look frequent, although it is read
 400 times in a run of 20 million.
@@ -1832,10 +1904,13 @@ All the distinct unaligned reads must therefore be kept until the end.
 They are handled by the \texttt{scratch} library, which stores arrays
 outside the memory of the program, in the file buffers of the operating
 system, and reaches the physical disk only if the system needs the memory.
-Each block appends its unaligned reads, already sorted and with their
-counts.
-At the end of the run the sorted lists are merged, the counts are added,
-and the limit is applied to the totals.
+Each block appends its distinct unaligned reads with their counts, split into
+16 parts according to their first two bases.
+At the end of the run the parts are analysed one after the other: the
+sequences are sorted, the counts of identical sequences are added, and the
+10{,}000 most frequent are kept.
+The memory needed is thus about 16 times smaller than the scratch file.
+The scratch file of a run is released as soon as its results are exported.
 
 \subsection{Measuring the noise: the mirror targets}
 \label{sec:short_mirror}
@@ -1846,6 +1921,7 @@ biological existence, so every read aligned on it is a chance match.
 Since both strands are searched, the complemented sequence is the same
 mirror, and one is enough.
 
+This control is not yet programmed; it is planned as follows.
 The mirrors of the short targets are indexed with 9-mers in a table of
 their own.
 They are searched together with the true targets, under the same limits and
@@ -2035,6 +2111,13 @@ counted, so its reads are counted directly rather than projected from the
 genome.
 A read matching several short targets equally well is shared between them
 in proportion to their unambiguous reads, or equally if they have none.
+The unambiguous reads are only known when the run is completed, so each block
+registers how many reads match each distinct set of targets, and the sharing is
+performed at the end of the run (\texttt{wsa/sa.small.c}).
+The number of distinct sets remains small, since most reads match a single
+target.
+The table, \texttt{.shortCounts.tsf}, is separate from the gene counts, because
+it gives numbers of reads, not bases.
 
 \paragraph{Quality control for free.}
 The same partition yields the mapping-class fractions reported in
@@ -2290,9 +2373,14 @@ Short-read mode          & on if $>30$\,\% of the clipped pilot reads are
                            below 30 bases \\
 \texttt{maxTargetRepeats}& 81; 10 copies are kept in the small classes (Section~\ref{sec:multiplicity}) \\
 \texttt{wiggle\_step}    & 1 (small genomes); 10 (human/mouse) \\
-\texttt{minAli}          & 30; $m(T)$ in short-read mode (Section~\ref{sec:short_minimum}) \\
-\texttt{minScore}        & 30; $m(T)$ in short-read mode \\
-\texttt{minUnaligned}    & 100 copies in the run (Section~\ref{sec:short_unaligned}) \\
+\texttt{minAli}          & half of the average aligned length, at most 30
+                           (Section~\ref{sec:pilot_limits}); \\
+                         & $m(T)$ in short-read mode (Section~\ref{sec:short_minimum}) \\
+\texttt{minScore}        & $m_0$, i.e.\ 23 in human (Section~\ref{sec:pilot_limits});
+                           $m(T)$ in short-read mode \\
+Unaligned short reads    & 10{,}000 sequences at most, down to 1/1000 of the top
+                           count (Section~\ref{sec:short_unaligned}) \\
+Novel intron             & at least 8 new bases on each side (Section~\ref{sec:dp}) \\
 \texttt{maxIntron}       & 1{,}000{,}000\,bases \\
 \bottomrule
 \end{tabular}

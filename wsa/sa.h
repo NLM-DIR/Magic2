@@ -264,8 +264,9 @@ typedef struct bStruct {
   BOOL isRunRepeated ;
   BOOL lostReadNaming ;  /* identical reads are merged and renamed zz.<lane>.<number>#<multiplicity> */
   BOOL shortMode ;       /* short-read library, chosen by the pilot block, see saRunParShort */
-  int minAli[2], minScore[2] ;  /* only used in shortMode, 0: long targets, 1: short targets */
+  int minAli[2], minScore[2] ;  /* 0: long targets, 1: short targets, only used in shortMode */
   struct pilotStruct *pilot ;   /* the reads of the pilot block, before they are clipped, selected and merged */
+  BOOL redoPilot ;              /* the parameters of the run differ from those used by the pilot block, code and align it again */
   long int nShortDropped ;      /* reads of the pilot block already dropped because they are shorter than minLength */
   int isRna ; /* 2: user defined RNA, -2: user defined DNA, 1: autodefined RNA, -1 autodefined DNA */
 
@@ -636,6 +637,7 @@ void saRunParInit (Array users) ;                 /* register the choices of the
 void saRunParWait (BB *bb, RUNPAR *rp) ;          /* the pilot block proceeds, the other blocks wait for its choices */
 void saRunParPublish (BB *bb, RUNPAR *rp) ;       /* called once by the pilot, releases the other blocks */
 void saRunParShort (const PP *pp, RUNPAR *rp) ;   /* called by the pilot of a short-read library, sets shortMode, errCost, minAli, minScore */
+void saPilotLimits (const PP *pp, BB *bb, RUNPAR *rp, long int *nBasesp, long int *nErrp) ; /* sets minAli, minScore, counts the significant alignments */
 BOOL saRunParGet (int run, RUNPAR *rp) ;          /* never waits, returns TRUE if the parameters are fixed */
 void saRunParDestroy (void) ;
 

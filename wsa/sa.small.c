@@ -478,7 +478,7 @@ static void unalignedExport (PP *pp, int run)
       ac_free (h1) ;
     }
 
-  ACEOUT ao = aceOutCreate (hprintf (h, "%s%s.unaligned.tsv", pp->outFileName, dictName (pp->runDict, run)), 0, pp->gzo, h) ;
+  ACEOUT ao = aceOutCreate (hprintf (h, "%s%s.unaligned.tc", pp->outFileName, dictName (pp->runDict, run)), 0, pp->gzo, h) ;
   bigArraySort (best, unaliCountOrder) ;
   for (ii = 0 ; ii < bigArrayMax (best) && ii < UNALIGNEDMAX ; ii++)
     {

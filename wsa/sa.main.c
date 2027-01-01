@@ -879,7 +879,6 @@ static void exportDoNoGz (const PP *pp, BB *bb)
   char *runNam = hprintf (h, "hits/%s.%d.hits", run, bb->lane) ;
   ACEOUT ao = aceOutCreate (pp->outFileName, runNam, pp->gzo, h) ;
   aceOutDate (ao, "###", "sortaling hits") ;
-  RunSTAT *rs = arrayp (pp->runStats, bb->run, RunSTAT) ;
   sortAlignTableCaption (pp, ao) ;
 
   for (ii = 0 ; ii < aMax ; ii++, ap++)
@@ -1458,14 +1457,14 @@ static void wholeWork (const void *vp)
 		  , bb.nSeqs, nReads, nnReads, bb.length, bbG.length) ;
 	}
 
-      if (bb.isPilot && pp->bbG.cwsShort)
+      if (bb.isPilot)
 	saPilotSave (&bb) ;
       if (saCodeSequenceSeeds (pp, &bb, pp->iStep))
 	saCodeShortSeeds (pp, &bb) ;
       saSortJoinSort (pp, &bb) ;
       saAlignDo (pp, &bb) ;  /* the pilot fixes the parameters of its run */
-      if (bb.pilot && bb.shortMode)
-	{ /* short-read library: code the pilot block again, now that we know the adaptors */
+      if (bb.pilot && bb.redoPilot)
+	{ /* code the pilot block again, now that we know the adaptors and the other parameters of the run */
 	  saPilotRestore (&bb) ;
 	  if (saCodeSequenceSeeds (pp, &bb, pp->iStep))
 	    saCodeShortSeeds (pp, &bb) ;
@@ -1631,17 +1630,14 @@ void saUsage (char *message, int argc, const char **argv)
 	       "// -T <target_configuration_fileName>\n"
 	       "//    A tab delimited file describing a more complex protocol\n"
 	       "//    Each line describes a target class, in a class specific format:\n"
-	       "//      Column 1: one of G, M, C, R, E, A, I, B, V : target class.\n"
+	       "//      Column 1: the target class, a single letter\n"
 	       "//         G: Genome fasta files, RNA will be aligned on the genome jumping introns\n"
 	       "//         M: Mitochondial fasta file\n"
 	       "//         C: Chloroplast fasta file\n"
 	       "//         R: Ribosomal RNA fasta file\n"
 	       "//         E: Control sequences (i.e. ERCC)\n"
-	       "//         A: Adaptor fasta file \n"
-
-
-	       "//         I: Known Introns and Transcripts,\n"
-	       "//            The I file must be of type .gtf, .gff, .gff3 [.gz], or .introns.\n"
+	       "//         A: Annotation, known introns and transcripts,\n"
+	       "//            The A file must be of type .gtf, .gff, .gff3 [.gz], or .introns.\n"
 	       "//            In each case the the chromosome name (column 1) must match the G fasta file(s).\n"
 	       "//            In gtf/gff format the code expects (at least) 7  columns chrom/method/tag/a1/a2/./[+|-]\n"
 	       "//               tag : [exon] other lines are ignored,\n"
@@ -1654,10 +1650,14 @@ void saUsage (char *message, int argc, const char **argv)
 
 	       "//         B: Frequent bacteria contaminants fasta file.\n"
 	       "//         V: Frequent virus contaminants fasta file.\n"
-	       "//      Column 2: f1[,f2] : one or several coma separated file names.\n"
-	       "//                For a given class (G, ...) several files can also be specified on several lines.\n"
-	       "//      Column 3: optional, the file format if not implied by the file name\n"
-	       "//           fasta[default], fastq, fastc, raw.\n"
+	       "//         Any other upper-case letter: another set of targets, for example T: transposons\n"
+	       "//         a-z: Short targets, i.e. micro-RNAs, tRNAs ... at most 8 Mb in total, for example  m  miRNA.fasta.gz\n"
+	       "//            They are indexed in addition with seeds of 9 bases, used if the library contains short reads\n"
+	       "//            Their reads are counted in <run>.shortCounts.tsf\n"
+	       "//      Column 2: the file name. Use several lines if a class (G, ...) contains several files.\n"
+	       "//      Column 3: optional, bonus=<int> overrules the default bonus of the class, i.e. bonus=2\n"
+	       "//           The alignments to this class score bonus * errCost higher (lower if negative)\n"
+	       "//           defaults:  G:0  M,C:1  B,V:-3  a-z:1  other classes:2 below 8 Mb, 0 above\n"
 	       "//\n"
 	       "// SEQUENCE FILES  TO BE ANALYZED:\n"
 	       "// -x, --index <directory_name> : a directory of index files created  previously using --createIndex\n" 
@@ -1726,13 +1726,17 @@ void saUsage (char *message, int argc, const char **argv)
 	       "// --sam : export the alignment in sam format\n"
 	       "// --bam : export the alignment in bam format\n"
 	       "// --hits : also export .hits in addition to sam/bam\n"
-	       "//    --quality_factors: export in sam/am the quality factors read fro SRA or from fastq files\n"
+	       "//   In a short-read library, if the index contains some short targets (classes a-z)\n"
+	       "//     the most frequent unaligned sequences are exported in <run>.unaligned.tc\n"
+	       "//     format: atgc...(tab)count, at most 10000 sequences, down to 1/1000 of the top count\n"
+	       "//    --quality_factors: export in sam/bam the quality factors read fro SRA or from fastq files\n"
 	       "//      These coefficients are not used by this aligner, just echoed to sam/bam on request\n"
 	       "//\n"
 	       "// DATA FILTERS:\n"
 	       "// --minReadLength  <int> : [default: the seed length of the index]\n"
 	       "//     Drop reads shorter than this limit\n"
 	       "//     A value smaller than the seed length is raised to the seed length\n"
+	       "//     except in a short-read library, where the default is 12 if the short targets do not exceed 0.25 Mb\n"
 	       "// --minEntropy  <int> : [default 5]\n"
 	       "//     Drop reads withg base-4 entropy shorter than this limit\n"
 	       "//     A read with entropy above half its length is never dropped\n"
@@ -1743,14 +1747,18 @@ void saUsage (char *message, int argc, const char **argv)
 	       "// --align : [default] Extend the seed alignments hopefully to full read length\n"
 	       "// --do_not_align : do not align, just test the validity of the index directory\n"
 	       "//     The score s is computed as s = #aligned bases - errCost * #errors\n"
-	       "//   --minAli <int> : [default 30] minimal length of the alignment\n"
-	       "//   --minScore <int> : [default 30] minimal score  of the alignment\n"
+	       "//   --minAli <int> : minimal length of the alignment, unless the whole read is aligned\n"
+	       "//       [default: half the average aligned length of the first reads of the run, at most 30]\n"
+	       "//   --minScore <int> : minimal score of the alignment\n"
+	       "//       [default: the length of a match not expected by chance, i.e. 19 for a bacteria, 23 in human]\n"
+	       "//     In a short-read library, the default of minAli and minScore depends on the length ln of the targets:\n"
+	       "//       3 + log4(ln), at least 12, i.e. 12 for the human micro-RNAs, 19 for the human genome\n"
 	       "//   --errCost <int> : [default 4 or 8, selected from the first reads of the run] cost of substitition, or short indel up to 3 bases\n"
 	       "//   --errMax <int> : [default NA] maximal number of mismatches in any (partial) alignment\n"
 	       "//   --errRateMax <int> : [default 12] maximal percentage of mismatches in any (partial) alignment\n"
 	       "//   --no_splice : only accept comtinuous alignments, [by default search also spliced alignments]\n"
 	       "//   --maxIntron [default 1000000] : max intron size\n"
-	       "//   --ignoreIntronSeeds [default FALSE] : do not use the known intron provided in class I in the -T config file\n"
+	       "//   --ignoreIntronSeeds [default FALSE] : do not use the known introns provided in class A in the -T config file\n"
 	       "//   --adaptor1 atgc : Read 1 exit adaptor, as exported in file <run>.overhang3prime.tsf\n"
 	       "//   --adaptor2 ggct : Read 2 exit adaptor, as exported in file <run>.overhang5prime.tsf\n"
 	       "// --wiggles  : Report target coverage wiggles in UCSC BF (fixed) format\n"

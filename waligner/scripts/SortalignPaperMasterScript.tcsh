@@ -224,6 +224,8 @@ setenv SV     v132.83.18M.wig.dec2     # new index, smallGenes target automatic
 setenv SVlast v132.83.18M.wig.dec2
 setenv SV     v133.83.18M.wig.dec10    # fixed a bug of v132 hit->chrom related to encoding smallGenes
 setenv SVlast v133.83.18M.wig.dec10
+setenv SV     v134.81.18M.wig.dec31    # fixed a bug of v132 hit->chrom related to encoding smallGenes
+setenv SVlast v134.81.18M.wig.dec31
 
 if ($SV == $SVlast) then
   \cp  /home/mieg/ace/bin.$ACEDB_MACHINE/sortalign bin/sortalign.$SV
@@ -246,6 +248,7 @@ setenv seedLength 18
 setenv maxTargetRepeats 31
 setenv maxTargetRepeats 82   # 82 = index of May, 81 = index of july with masking
 setenv maxTargetRepeats 83   # 83 = index of dec-2026, no masking, smallGenes
+setenv maxTargetRepeats 81   # 81 = index of dec-31-2026, no masking, smallGenes, all code revised by claude
 
 
 ##       SortalignPaperMasterScript.tcsh
@@ -356,7 +359,7 @@ setenv runs    "$ABRuns  $iRefSeqRuns $dnaRuns $wormRuns $monkeyRuns  $baruzzoRu
 # setenv runs "iRefSeq38"
 
 # to create all IDX use these runs
-if ($createIndex > 0)  setenv runs "iRefSeqT2T iRefSeq38 HG19t1_0.543pc PFALt1r1  Worm_RNA_150PE"
+if ($createIndex > 0)  setenv runs "iRefSeqT2T iRefSeq38 HG19t1_0.543pc PFALt1r1  Worm_RNA_150PE S_1_clip_small"
 
 echo "### S.tcsh SV=$SV"
 echo "$methods"
